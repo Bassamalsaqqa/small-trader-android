@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderDialog
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -54,7 +57,7 @@ fun ReceiptScreen(
             horizontalAlignment = Alignment.CenterHorizontally) {
             Text(lang.tr("لا تملك صلاحية عرض الفواتير.", "You don’t have access to invoices."),
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            OutlinedButton(onClick = onBackToHome,
+            StitchTonalButton(onClick = onBackToHome,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("receipt_home_button")) {
                 Text(lang.tr("رجوع", "Back"))
             }
@@ -90,7 +93,9 @@ fun ReceiptScreen(
         ) {
             Text(totals.unissuedLabel(lang).orEmpty(), Modifier.testTag("receipt_lifecycle_status"),
                 style = MaterialTheme.typography.titleLarge)
-            Text(doc.number)
+            Text(doc.number, style = androidx.compose.material3.LocalTextStyle.current.copy(
+                textDirection = androidx.compose.ui.text.style.TextDirection.Content
+            ))
             Text(lang.tr("الإجمالي", "Total") + ": " +
                 WesternFormatters.formatReceiptMoneyBidi(totals.netTotalExact, totals.txCurrency, lang))
             Text(lang.tr("يمكن مشاركة الإيصال بعد تأكيد ترحيل الفاتورة.",
@@ -98,18 +103,19 @@ fun ReceiptScreen(
             if (totals.documentLifecycle == ReceiptDocumentLifecycle.UNKNOWN && retry != null) {
                 ReceiptDetailRetry(lang, state.isLoadingInvoiceDetail, retry)
             }
-            OutlinedButton(onClick = onBackToHome, modifier = Modifier.heightIn(min = 48.dp)) { Text(backLabel) }
+            StitchTonalButton(onClick = onBackToHome, modifier = Modifier.heightIn(min = 48.dp)) { Text(backLabel) }
         }
         return
     }
 
+    val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360
     Column(Modifier.fillMaxSize().testTag("receipt_screen")) {
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = if (compact) 6.dp else 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                ReceiptSummary(state, doc, receipt)
+            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp)) {
+                ReceiptSummary(state, doc, receipt, compact)
                 doc.summaryNotice?.let {
                     Text(it, Modifier.testTag("receipt_summary_notice"), style = MaterialTheme.typography.bodyMedium)
                 }
@@ -120,12 +126,15 @@ fun ReceiptScreen(
                 }
                 if (!expanded) {
                     doc.lines.take(3).forEach {
-                        Text("${it.productName} (${WesternFormatters.formatQuantity(it.quantity)}×)",
-                            style = MaterialTheme.typography.bodyMedium)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(it.productName, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Text("\u2066× ${WesternFormatters.formatQuantity(it.quantity)}\u2069",
+                                style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                     if (doc.lines.size > 3) Text(lang.tr("و\u2066${doc.lines.size - 3}\u2069 أصناف أخرى", "And ${doc.lines.size - 3} more items"))
                 }
-                OutlinedButton(
+                StitchTonalButton(
                     onClick = { expanded = !expanded },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("toggle_invoice_details_button")
                 ) {
@@ -158,13 +167,14 @@ fun ReceiptScreen(
                 }
             }
         }
-        Surface(tonalElevation = 2.dp) {
+        HorizontalDivider()
+        Surface(color = MaterialTheme.colorScheme.surface) {
             Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = onBackToHome,
+                StitchTonalButton(onClick = onBackToHome,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("receipt_home_button")) { Text(backLabel) }
                 if (MerchantAction.SALE.allowed(state.currentSession)) {
-                    Button(onClick = onStartNewSale,
+                    StitchPrimaryButton(onClick = onStartNewSale,
                         modifier = Modifier.weight(1.25f).heightIn(min = 48.dp).testTag("receipt_new_sale_button")) {
                         Text(if (state.basket.isNotEmpty()) lang.tr("متابعة البيع", "Resume sale")
                             else lang.tr("بيع جديد", "New sale"))
@@ -176,8 +186,9 @@ fun ReceiptScreen(
     if (demo && previewReturn) SalesReturnPreviewDialog(receipt, doc.number, lang) { previewReturn = false }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReceiptSummary(state: TraderUiState, doc: ReviewedReceipt, receipt: InvoiceRecord) {
+private fun ReceiptSummary(state: TraderUiState, doc: ReviewedReceipt, receipt: InvoiceRecord, compact: Boolean) {
     val lang = state.language
     val a = doc.amounts
     val fresh = state.isNewlyCompletedSale
@@ -202,15 +213,23 @@ private fun ReceiptSummary(state: TraderUiState, doc: ReviewedReceipt, receipt: 
     val due = !a.isVoid && a.remainingDueExact.signum() > 0
     val code = if (fresh) "receipt_completion_banner" else "receipt_historical_banner"
     Surface(shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().testTag(code)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = if (compact) 6.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp)) {
             Text(status, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge,
                 color = if (confirmed) TraderTheme.financial.income else MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Bold)
             doc.delivery?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
-            Text(doc.number, modifier = Modifier.testTag(if (doc.provisional) "provisional_sale_reference" else "receipt_number"),
-                style = MaterialTheme.typography.titleMedium)
-            if (doc.customer.isNotBlank()) Text(lang.tr("الزبون", "Customer") + ": " + doc.customer)
-            if (doc.date.isNotBlank()) Text("\u2066${doc.date}\u2069", style = MaterialTheme.typography.bodyMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(doc.number, modifier = Modifier.testTag(if (doc.provisional) "provisional_sale_reference" else "receipt_number"),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        textDirection = androidx.compose.ui.text.style.TextDirection.Content
+                    ))
+                if (doc.date.isNotBlank()) Text("\u2066${doc.date}\u2069", style = MaterialTheme.typography.bodyMedium)
+            }
+            if (doc.customer.isNotBlank()) {
+                val customer = android.text.BidiFormatter.getInstance(lang.isRtl).unicodeWrap(doc.customer)
+                Text(lang.tr("الزبون", "Customer") + ": " + customer)
+            }
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
             @Composable fun line(label: String, value: BigDecimal, key: Boolean = false, total: Boolean = false) {
                 ReceiptAmount(label, WesternFormatters.formatReceiptMoneyBidi(value, a.txCurrency, lang), key, total)
@@ -242,9 +261,18 @@ private fun ReceiptSummary(state: TraderUiState, doc: ReviewedReceipt, receipt: 
 @Composable
 private fun ReceiptAmount(label: String, value: String, key: Boolean, total: Boolean) {
     val tag = if (total) Modifier.testTag("receipt_net_total_value") else Modifier
-    AmountLine(label, value, tag, prominent = key)
+    if (total || key) {
+        val p = TraderTheme.palette
+        Surface(color = if (total) p.total else p.balance,
+            contentColor = if (total) p.onTotal else p.onBalance, shape = MaterialTheme.shapes.small) {
+            Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                AmountLine(label, value, tag, prominent = true, valueColor = LocalContentColor.current)
+            }
+        }
+    } else AmountLine(label, value, tag)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReceiptPaper(doc: ReviewedReceipt, lang: AppLanguage, widthMm: Int) {
     val currency = WesternFormatters.formatReceiptCurrencyTag(doc.amounts.txCurrency, lang)
@@ -253,11 +281,16 @@ private fun ReceiptPaper(doc: ReviewedReceipt, lang: AppLanguage, widthMm: Int) 
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             doc.summaryNotice?.let { Text(it, Modifier.testTag("paper_summary_notice")) }
             if (doc.storeName.isNotBlank()) Text(doc.storeName, style = MaterialTheme.typography.titleLarge)
-            if (doc.contact.isNotBlank()) Text(doc.contact)
+            if (doc.contact.isNotBlank()) {
+                val phone = doc.phone.takeIf { it.isNotBlank() }?.let { "\u2066$it\u2069" }
+                Text(listOfNotNull(doc.city.takeIf { it.isNotBlank() }, phone).joinToString(" • "))
+            }
             if (doc.taxNumber.isNotBlank()) Text(lang.tr("الرقم الضريبي", "Tax number") + ": \u2066${doc.taxNumber}\u2069")
             HorizontalDivider()
             Text(doc.title, style = MaterialTheme.typography.titleMedium)
-            Text(doc.number)
+            Text(doc.number, style = androidx.compose.material3.LocalTextStyle.current.copy(
+                textDirection = androidx.compose.ui.text.style.TextDirection.Content
+            ))
             doc.delivery?.let { Text(it) }
             if (doc.date.isNotBlank()) Text("\u2066${doc.date}\u2069")
             if (doc.customer.isNotBlank()) Text(doc.customer)
@@ -268,7 +301,11 @@ private fun ReceiptPaper(doc: ReviewedReceipt, lang: AppLanguage, widthMm: Int) 
                 Text("${index + 1}. ${row.productName}", fontWeight = FontWeight.SemiBold)
                 val price = WesternFormatters.formatReceiptMoneyBidi(row.unitPrice, doc.amounts.txCurrency, lang)
                 val amount = WesternFormatters.formatReceiptMoneyBidi(row.lineTotal, doc.amounts.txCurrency, lang)
-                Text("\u2066${WesternFormatters.formatQuantity(row.quantity)}\u2069${row.unitSuffix} × $price = $amount")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("\u2066${WesternFormatters.formatQuantity(row.quantity)}\u2069${row.unitSuffix}")
+                    Text("× $price")
+                    Text("= $amount")
+                }
             }
             if (doc.lines.isNotEmpty()) HorizontalDivider()
             doc.footer.lineSequence().filter { it.isNotBlank() }.forEach { line ->
@@ -339,11 +376,11 @@ private fun ReceiptActions(
     }
     val enabled = blocked == null && !checking
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedButton(enabled = enabled, onClick = { export(true) },
+        StitchTonalButton(enabled = enabled, onClick = { export(true) },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("share_receipt_button")) {
             Text(lang.tr("مشاركة", "Share"))
         }
-        OutlinedButton(enabled = enabled, onClick = { export(false) },
+        StitchTonalButton(enabled = enabled, onClick = { export(false) },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("copy_receipt_text_button")) {
             Text(lang.tr("نسخ", "Copy"))
         }
@@ -380,7 +417,7 @@ private fun DemoReceiptControls(
 
 @Composable
 private fun ReceiptDetailRetry(lang: AppLanguage, loading: Boolean, retry: () -> Unit, checkout: Boolean = false) {
-    OutlinedButton(
+    StitchTonalButton(
         onClick = retry,
         enabled = !loading,
         modifier = Modifier.heightIn(min = 48.dp).testTag("receipt_detail_retry")
@@ -402,7 +439,7 @@ private fun SalesReturnPreviewDialog(
     val txCurrency = receipt.normalizedCurrency
     val sampleReturnAmountExact = firstLine?.unitPriceExact ?: receipt.netTotalExact
     val sampleReturnFormatted = WesternFormatters.formatReceiptMoneyBidi(sampleReturnAmountExact, txCurrency, lang)
-    androidx.compose.material3.AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -496,7 +533,7 @@ private fun SalesReturnPreviewDialog(
             }
         },
         confirmButton = {
-            Button(
+            StitchPrimaryButton(
                 onClick = onDismiss,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.testTag("close_sales_return_preview_button")

@@ -423,10 +423,11 @@ class OfflineDemoTraderRepository(
     }
 
     private val products = initialProducts.toMutableList()
-    private val stockMovements = SampleCatalog.initialStockMovements.toMutableList()
-    private val invoices = SampleCatalog.initialInvoices(SampleCatalog.initialProducts).toMutableList()
+    private val demoTimes = SampleCatalog.SaleTimes()
+    private val stockMovements = SampleCatalog.initialStockMovements(demoTimes).toMutableList()
+    private val invoices = SampleCatalog.initialInvoices(SampleCatalog.initialProducts, demoTimes).toMutableList()
     private val customers = SampleCatalog.initialCustomers.toMutableList()
-    private val customerTransactions = SampleCatalog.initialCustomerTransactions.toMutableList()
+    private val customerTransactions = SampleCatalog.initialCustomerTransactions(demoTimes).toMutableList()
     private val suppliers = SampleCatalog.initialSuppliers.toMutableList()
     private val purchaseBills = SampleCatalog.initialPurchaseBills.toMutableList()
     private val supplierPayments = mutableListOf<SupplierPayment>()
@@ -739,7 +740,7 @@ class OfflineDemoTraderRepository(
             return Result.failure(IllegalArgumentException("Invoice net total mismatch. Expected: $canonicalNet, declared: $declaredNet"))
         }
 
-        // 6. Payment & Credit limit validation
+        // 6. Payment validation
         val tendered = invoice.cashReceivedExact
         val remainingDebit = invoice.remainingDebitExact
 
@@ -757,19 +758,6 @@ class OfflineDemoTraderRepository(
             }
             if (tendered < declaredNet) {
                 return Result.failure(IllegalArgumentException("المبلغ النقدي المسلم غير كافٍ لإتمام البيع | Insufficient cash tendered for anonymous cash sale."))
-            }
-        } else {
-            // Registered customer sale: verify credit limit if debt is added
-            if (remainingDebit > BigDecimal.ZERO) {
-                val cust = customer!!
-                val limit = cust.creditLimitExact
-                val currentBalance = cust.balanceExact ?: BigDecimal.ZERO
-                val newBalance = currentBalance.add(remainingDebit)
-                if (limit != null && newBalance > limit) {
-                    return Result.failure(
-                        IllegalStateException("تجاوز سقف الدين المحدد ($limit) للزبون ${cust.nameAr}. الرصيد الناتج: $newBalance | Sale exceeds credit limit")
-                    )
-                }
             }
         }
 

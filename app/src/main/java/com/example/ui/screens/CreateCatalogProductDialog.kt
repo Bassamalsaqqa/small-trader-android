@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderDialog
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.TraderField
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -90,9 +94,9 @@ internal fun CreateCatalogProductDialog(
         if (!checking && (error != null || (validate && (missingName || selected == null)))) scroll.scrollTo(0)
     }
     val amountHint = lang.tr("أدخل مبلغاً موجباً أو صفراً بمنزلتين عشريتين كحد أقصى", "Enter zero or more, with up to two decimal places")
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        modifier = Modifier.imePadding().testTag("catalog_create"),
+        modifier = Modifier.testTag("catalog_create"),
         title = { Text(if (pending != null) lang.tr("راجع الصنف المحفوظ", "Review saved product")
             else lang.tr("إضافة صنف", "Add product")) },
         text = {
@@ -116,20 +120,20 @@ internal fun CreateCatalogProductDialog(
                         "Couldn’t save. Check the name and barcode, then try again."),
                         Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
                     val arabic = lang == AppLanguage.AR
-                    OutlinedTextField(
+                    TraderField(
                         if (arabic) ar else en,
                         { if (it.length <= 255) { edit(if (arabic) entry.copy(ar = it) else entry.copy(en = it)) } },
                         Modifier.fillMaxWidth().testTag("catalog_create_name"), enabled = editable,
                         label = { Text(lang.tr("اسم الصنف", "Product name")) }, singleLine = true,
-                        isError = validate && missingName
+                        isError = validate && missingName,
+                        errorDescription = lang.tr("أدخل اسماً", "Enter a name")
                     )
-                    if (validate && missingName) Text(lang.tr("أدخل اسماً", "Enter a name"), color = MaterialTheme.colorScheme.error)
                     if (units.size == 1 && selected != null && pending == null) {
                         Text(lang.tr("وحدة البيع", "Sale unit") + " · ${selected.name} · \u2066${selected.code}\u2069",
                             Modifier.testTag("catalog_create_unit"),
                             style = MaterialTheme.typography.bodyLarge)
                     } else Box {
-                        OutlinedButton(onClick = { picker = true }, enabled = editable && (units.size > 1 || selected == null),
+                        StitchTonalButton(onClick = { picker = true }, enabled = editable && (units.size > 1 || selected == null),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("catalog_create_unit")) {
                             Text(selected?.let { it.name + " · \u2066" + it.code + "\u2069" }
                                 ?: if (pending != null) lang.tr("وحدة الطلب الأصلي لم تعد متاحة", "Original unit no longer listed")
@@ -143,19 +147,17 @@ internal fun CreateCatalogProductDialog(
                         }
                     }
                     if (validate && selected == null && pending == null) Text(lang.tr("اختر الوحدة", "Select a unit"), color = MaterialTheme.colorScheme.error)
-                    OutlinedTextField(priceText, { edit(entry.copy(price = it)) }, Modifier.fillMaxWidth().testTag("catalog_create_price"),
+                    TraderField(priceText, { edit(entry.copy(price = it)) }, Modifier.fillMaxWidth().testTag("catalog_create_price"),
                         enabled = editable, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true,
-                        label = { Text(lang.tr("سعر البيع", "Sale price") + " \u2066$currency\u2069") }, isError = validate && price == null)
-                    if (validate && price == null) Text(amountHint, color = MaterialTheme.colorScheme.error)
-                    OutlinedTextField(barcode, { if (it.length <= 128) edit(entry.copy(barcode = it)) }, Modifier.fillMaxWidth().testTag("catalog_create_barcode"),
+                        label = { Text(lang.tr("سعر البيع", "Sale price") + " \u2066$currency\u2069") }, isError = validate && price == null, errorDescription = amountHint)
+                    TraderField(barcode, { if (it.length <= 128) edit(entry.copy(barcode = it)) }, Modifier.fillMaxWidth().testTag("catalog_create_barcode"),
                         enabled = editable, label = { Text(lang.tr("الباركود (اختياري)", "Barcode (optional)")) }, singleLine = true)
                     if (session.canViewCost()) {
-                        OutlinedTextField(costText, { edit(entry.copy(cost = it)) }, Modifier.fillMaxWidth().testTag("catalog_create_cost"),
+                        TraderField(costText, { edit(entry.copy(cost = it)) }, Modifier.fillMaxWidth().testTag("catalog_create_cost"),
                             enabled = editable, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true,
-                            label = { Text(lang.tr("التكلفة (اختياري)", "Cost (optional)") + " \u2066$currency\u2069") }, isError = validate && badCost)
-                        if (validate && badCost) Text(amountHint, color = MaterialTheme.colorScheme.error)
+                            label = { Text(lang.tr("التكلفة (اختياري)", "Cost (optional)") + " \u2066$currency\u2069") }, isError = validate && badCost, errorDescription = amountHint)
                     }
-                    OutlinedTextField(if (arabic) en else ar,
+                    TraderField(if (arabic) en else ar,
                         { if (it.length <= 255) { edit(if (arabic) entry.copy(en = it) else entry.copy(ar = it)) } },
                         Modifier.fillMaxWidth(), enabled = editable, singleLine = true,
                         label = { Text(lang.tr("الاسم بالإنجليزية (اختياري)", "Arabic name (optional)")) })
@@ -166,7 +168,7 @@ internal fun CreateCatalogProductDialog(
         },
         confirmButton = {
             if (unavailable) TextButton(onClick = { retry++ }) { Text(lang.tr("أعد المحاولة", "Try again")) }
-            else if (!missingUnit && !checking) Button(
+            else if (!missingUnit && !checking) StitchPrimaryButton(
                 onClick = {
                     validate = true
                     val unitId = pending?.unitId ?: selected?.id

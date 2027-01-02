@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import com.example.ui.components.DocumentPreviewText
+import com.example.ui.components.TraderDialog
+import com.example.ui.components.TraderFilter
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.TraderField
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.animation.expandVertically
@@ -55,22 +61,16 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.SwitchAccount
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -87,6 +87,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.example.data.PartySearch
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -95,11 +96,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -119,7 +123,7 @@ import com.example.model.DiscountPreset
 import com.example.model.Product
 import com.example.model.SaleDraft
 import com.example.model.WesternFormatters
-import com.example.ui.components.SelectAllNumericOutlinedTextField
+import com.example.ui.components.SelectAllNumericField
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
@@ -281,6 +285,7 @@ fun InvoiceReviewScreen(
                             onChoose = if (state.currentSession.canReadCustomers()) ({ isCustomerPickerOpen = true }) else null
                         )
                     } else CustomerAndAccountImpactCard(
+                        demo = state.currentSession.isDemoSession,
                         selectedCustomer = state.selectedCustomer,
                         projectedBalanceIfCreditExact = state.projectedCustomerBalanceIfCreditExact,
                         wouldCreditExceedLimit = state.wouldCreditExceedCustomerLimit,
@@ -415,9 +420,8 @@ fun InvoiceReviewScreen(
     }
 
     if (activePendingDraft != null && onResumeDraft != null) {
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = { pendingReplaceDraftId = null },
-            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.testTag("confirm_replace_basket_dialog"),
             title = {
                 Text(
@@ -427,6 +431,7 @@ fun InvoiceReviewScreen(
             },
             text = {
                 Text(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     text = lang.tr(
                         "سيتم استبدال أصناف السلة الحالية بمسودة «${activePendingDraft.titleAr}».",
                         "Your current basket items will be replaced with \"${activePendingDraft.titleEn}\"."
@@ -435,7 +440,7 @@ fun InvoiceReviewScreen(
                 )
             },
             confirmButton = {
-                Button(
+                StitchPrimaryButton(
                     onClick = {
                         val targetId = activePendingDraft.id
                         pendingReplaceDraftId = null
@@ -592,8 +597,10 @@ private fun EmptyReviewBasketState(
  * - Displays walk-in default or linked customer details with balance & limit warning.
  * - Minimum 48dp touch targets and progressive disclosure for customer notes.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CustomerAndAccountImpactCard(
+    demo: Boolean,
     selectedCustomer: Customer?,
     projectedBalanceIfCreditExact: BigDecimal? = null,
     wouldCreditExceedLimit: Boolean,
@@ -634,18 +641,18 @@ private fun CustomerAndAccountImpactCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Header Row: Customer Status & Quick Switch Button
-            Row(
+            // Let the controls move below the customer instead of squeezing names on narrow phones.
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { isExpanded = !isExpanded },
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.align(Alignment.CenterVertically).padding(end = 8.dp)
                 ) {
                     Surface(
                         shape = CircleShape,
@@ -692,7 +699,7 @@ private fun CustomerAndAccountImpactCard(
                                 lang.tr("بيع نقدي مباشر", "Direct cash sale")
                             } else {
                                 val balanceText = StitchBidiUtils.formatHumanMoney2dp(selectedCustomer.balanceExact, currency, lang)
-                                val reference = partyReference(selectedCustomer.id, selectedCustomer.code, selectedCustomer.phone)
+                                val reference = partyReference(selectedCustomer.id, selectedCustomer.code, selectedCustomer.phone, demo)
                                 "$balanceText • $reference"
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -703,14 +710,15 @@ private fun CustomerAndAccountImpactCard(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.align(Alignment.CenterVertically),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    FilledTonalButton(
+                    StitchTonalButton(
                         onClick = onOpenCustomerPicker,
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("select_customer_button")
                     ) {
                         Icon(
@@ -796,7 +804,7 @@ private fun CustomerAndAccountImpactCard(
                                         Text(
                                             text = StitchBidiUtils.formatHumanMoney2dp(projectedBalanceIfCreditExact, currency, lang),
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = if (wouldCreditExceedLimit) financial.debit else MaterialTheme.colorScheme.onSurface
+                                            color = if (wouldCreditExceedLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                                         )
                                     }
                                 }
@@ -804,8 +812,8 @@ private fun CustomerAndAccountImpactCard(
                                 if (wouldCreditExceedLimit) {
                                     StitchBadge(
                                         text = lang.tr(
-                                            "تحذير: سيتجاوز سقف الائتمان (${StitchBidiUtils.formatHumanMoney2dp(selectedCustomer.creditLimitExact, currency, lang)})",
-                                            "Warning: Exceeds credit limit (${StitchBidiUtils.formatHumanMoney2dp(selectedCustomer.creditLimitExact, currency, lang)})"
+                                            "عند البيع على الحساب سيتجاوز الدين مبلغ التنبيه (${StitchBidiUtils.formatHumanMoney2dp(selectedCustomer.creditLimitExact, currency, lang)})",
+                                            "Full credit would exceed the debt alert (${StitchBidiUtils.formatHumanMoney2dp(selectedCustomer.creditLimitExact, currency, lang)})"
                                         ),
                                         tone = StitchBadgeTone.DANGER
                                     )
@@ -836,9 +844,10 @@ private fun CustomerAndAccountImpactCard(
                     }
 
                     // Optional customer/sale note input (10dp radius per DESIGN_LOCK)
-                    OutlinedTextField(
+                    TraderField(
                         value = customerNote,
                         onValueChange = onUpdateCustomerNote,
+                        label = { Text(lang.tr("ملاحظة", "Note")) },
                         placeholder = {
                             Text(
                                 text = lang.tr(
@@ -850,7 +859,7 @@ private fun CustomerAndAccountImpactCard(
                         },
                         singleLine = false,
                         maxLines = 3,
-                        shape = RoundedCornerShape(10.dp),
+
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("customer_note_input")
@@ -917,7 +926,7 @@ private fun LazyListScope.editableInvoiceLinesItems(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -929,15 +938,15 @@ private fun LazyListScope.editableInvoiceLinesItems(
                     )
                     Text(
                         text = lang.tr(
-                            "$summary • المجموع ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}",
-                            "$summary • Total ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}"
+                            "$summary • المجموع\n${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}",
+                            "$summary • Total\n${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}"
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                FilledTonalButton(
+                StitchTonalButton(
                     onClick = onAddMoreItems,
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -1048,7 +1057,7 @@ private fun LazyListScope.editableInvoiceLinesItems(
                                 val noTax = lang.tr("بدون ضريبة", "No tax")
                                 val selectedTax = taxes.firstOrNull { it.id.value == item.taxRateId }
                                 Box {
-                                    OutlinedButton(
+                                    StitchTonalButton(
                                         onClick = { showTaxes = true },
                                         enabled = !isInteractionLocked,
                                         modifier = Modifier.heightIn(min = 44.dp).testTag("sale_tax_${item.lineId}")
@@ -1100,9 +1109,7 @@ private fun LazyListScope.editableInvoiceLinesItems(
                                         text = product.name(lang),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
 
@@ -1164,6 +1171,10 @@ private fun LazyListScope.editableInvoiceLinesItems(
                                         "يتجاوز المخزون المتاح ($availWithUnit) — أنقص الكمية أو احذف الصنف",
                                         "Exceeds available stock ($availWithUnit) — reduce qty or remove"
                                     )
+                                    isMaxStock && otherBaseDemand > BigDecimal.ZERO -> lang.tr(
+                                        "الحد الأقصى لهذا السطر ($maxLineWithUnit)",
+                                        "Maximum for this line ($maxLineWithUnit)"
+                                    )
                                     isMaxStock -> lang.tr(
                                         "الحد الأقصى بالمخزون ($availWithUnit)",
                                         "Max available stock ($availWithUnit)"
@@ -1208,10 +1219,9 @@ private fun LazyListScope.editableInvoiceLinesItems(
                                         "Reduce to available ($maxLineWithUnit)"
                                     )
                                     if (fullWidth) {
-                                        OutlinedButton(
+                                        StitchTonalButton(
                                             onClick = { onUpdateLineQuantity?.invoke(item.lineId, maxQtyForLine) },
                                             shape = RoundedCornerShape(10.dp),
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1334,6 +1344,15 @@ private fun LazyListScope.editableInvoiceLinesItems(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
+                                    if (isNarrowRow && availability.isStockTracked && isOverStock) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            stockStatusText(Modifier.fillMaxWidth())
+                                            reduceActionButton(true)
+                                        }
+                                    }
                                     if (stackQtyAboveStepper) {
                                         Text(
                                             text = qtyAndPriceText,
@@ -1379,16 +1398,6 @@ private fun LazyListScope.editableInvoiceLinesItems(
                                             stockStatusText(Modifier.fillMaxWidth())
                                         }
                                     }
-
-                                    if (isNarrowRow && availability.isStockTracked && isOverStock) {
-                                        Column(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            stockStatusText(Modifier.fillMaxWidth())
-                                            reduceActionButton(true)
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -1425,9 +1434,8 @@ private fun EditLineQuantityDialog(
     val editMaxText = formatQuantityWithUnit(editMaxQty, editProduct, lang)
     val editUnitLabel = editProduct.unit(lang).trim()
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(12.dp),
         modifier = Modifier.testTag("edit_line_quantity_dialog"),
         title = {
             Text(
@@ -1436,8 +1444,18 @@ private fun EditLineQuantityDialog(
             )
         },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SelectAllNumericOutlinedTextField(
+            val form = rememberScrollState()
+            var focused by remember { mutableStateOf(false) }
+            var fieldHeight by remember { mutableIntStateOf(0) }
+            // The field includes a label above the number. After the keyboard resizes the
+            // dialog, reveal the editable row, leaving the rest of the form scrollable.
+            LaunchedEffect(focused, form.viewportSize, fieldHeight, editingQuantityError) {
+                if (focused && form.viewportSize > 0 && editingQuantityError == null) {
+                    form.scrollTo((fieldHeight - form.viewportSize).coerceAtLeast(0))
+                }
+            }
+            Column(Modifier.verticalScroll(form), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SelectAllNumericField(
                     value = editingQuantityText,
                     onValueChange = onTextChange,
                     label = {
@@ -1450,11 +1468,17 @@ private fun EditLineQuantityDialog(
                         )
                     },
                     isError = editingQuantityError != null,
+                    errorDescription = editingQuantityError,
+                    supportingText = editingQuantityError?.let { message ->
+                        { Text(message, Modifier.testTag("edit_line_quantity_error").semantics(mergeDescendants = true) {}) }
+                    },
                     keyboardOptions = KeyboardOptions(
                         keyboardType = if (editIsPackaged) KeyboardType.Number else KeyboardType.Decimal
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onFocusChanged { focused = it.isFocused }
+                        .onSizeChanged { fieldHeight = it.height }
                         .testTag("edit_line_quantity_input")
                 )
                 if (isStockTracked) {
@@ -1467,18 +1491,11 @@ private fun EditLineQuantityDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (editingQuantityError != null) {
-                    Text(
-                        text = editingQuantityError,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.testTag("edit_line_quantity_error")
-                    )
-                }
+
             }
         },
         confirmButton = {
-            Button(
+            StitchPrimaryButton(
                 onClick = {
                     val sanitized = WesternFormatters.sanitizeWesternDigits(editingQuantityText).trim()
                     val validChars = sanitized.isNotEmpty() &&
@@ -1772,7 +1789,7 @@ private fun DiscountAndRoundingCard(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
-                                FilterChip(
+                                TraderFilter(
                                     selected = selected,
                                     onClick = { onSelectDiscountPreset(preset) },
                                     label = {
@@ -1784,14 +1801,10 @@ private fun DiscountAndRoundingCard(
                                         Text(
                                             text = presetLabel,
                                             style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            fontWeight = FontWeight.Medium
                                         )
                                     },
                                     shape = RoundedCornerShape(10.dp),
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                    ),
                                     modifier = Modifier
                                         .heightIn(min = 40.dp)
                                         .testTag("discount_chip_${preset.name}")
@@ -1802,7 +1815,7 @@ private fun DiscountAndRoundingCard(
 
                     AnimatedVisibility(visible = state.discountPreset == DiscountPreset.CUSTOM_ILS) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            SelectAllNumericOutlinedTextField(
+                            SelectAllNumericField(
                                 value = state.customDiscountText,
                                 onValueChange = onUpdateCustomDiscount,
                                 label = {
@@ -1810,7 +1823,6 @@ private fun DiscountAndRoundingCard(
                                 },
                                 placeholder = { Text("5.00") },
                                 singleLine = true,
-                                shape = RoundedCornerShape(10.dp),
                                 textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 modifier = Modifier
@@ -1900,13 +1912,10 @@ private fun DraftsAndQuotationBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (onSaveDraft != null) {
-                OutlinedButton(
+                StitchTonalButton(
                     onClick = onSaveDraft,
                     enabled = !isResumingDraft,
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    ),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -1929,13 +1938,10 @@ private fun DraftsAndQuotationBar(
                     )
                 }
             }
-            OutlinedButton(
+            StitchTonalButton(
                 onClick = onOpenQuotation,
                 enabled = canOpenQuotation,
                 shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = MaterialTheme.colorScheme.onSurface
-                ),
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
@@ -2079,7 +2085,7 @@ private fun SavedSaleDraftsCard(
                                 ""
                             }
                             Text(
-                                text = "${draft.items.basketSummary(lang)} • $draftTotalDisplay • ${draft.timestamp}$editingSuffix",
+                                text = "${draft.items.basketSummary(lang)} • $draftTotalDisplay • \u2066${draft.timestamp}\u2069$editingSuffix",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (draft.id == activeRecoveryDraftId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -2087,7 +2093,7 @@ private fun SavedSaleDraftsCard(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val isThisDraftResuming = isResumingDraft && resumingDraftId == draft.id
                             val isCurrentRecoveryDraft = draft.id == activeRecoveryDraftId
-                            FilledTonalButton(
+                            StitchTonalButton(
                                 onClick = { onResumeDraft(draft.id) },
                                 enabled = !isResumingDraft && !isCurrentRecoveryDraft,
                                 shape = RoundedCornerShape(8.dp),
@@ -2201,9 +2207,8 @@ private fun QuotationPreviewDialog(
         }
     }
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = ::dismiss,
-        shape = RoundedCornerShape(12.dp),
         title = {
             Text(
                 text = lang.tr("معاينة عرض سعر للزبون", "Customer Price Quotation Preview"),
@@ -2259,8 +2264,8 @@ private fun QuotationPreviewDialog(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = displayDoc,
+                    DocumentPreviewText(
+                        document = displayDoc,
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                         modifier = Modifier
                             .verticalScroll(rememberScrollState())
@@ -2326,6 +2331,7 @@ private fun ReviewCheckoutDock(
     val financial = TraderTheme.financial
     val hasDiscount = state.hasDiscount
     val linkedCustomer = state.selectedCustomer
+    val shortWindow = LocalConfiguration.current.screenHeightDp < 600
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -2336,8 +2342,8 @@ private fun ReviewCheckoutDock(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 16.dp, vertical = if (shortWindow) 6.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (shortWindow) 4.dp else 8.dp)
         ) {
             // Subtotal & Discount breakdown row when discount is applied
             if (hasDiscount) {
@@ -2411,7 +2417,10 @@ private fun ReviewCheckoutDock(
                     textMeasurer.measure(text = stockText, style = stockStyle).size.width.toDp()
                 } + 20.dp
                 val remainingForAccount = maxWidth - stockWidthDp - separationGap
-                val shouldStack = maxWidth < 325.dp || fontScale > 1.15f || remainingForAccount < 140.dp
+                val canShareRow = shortWindow && linkedCustomer == null && with(density) {
+                    textMeasurer.measure(text = accountText, style = accountStyle).size.width.toDp()
+                } <= remainingForAccount
+                val shouldStack = !canShareRow && (maxWidth < 325.dp || fontScale > 1.15f || remainingForAccount < 140.dp)
 
                 val stockSummary: @Composable (Modifier, Int) -> Unit = { rowModifier, maxLines ->
                     Row(
@@ -2503,7 +2512,7 @@ private fun ReviewCheckoutDock(
                         "Please remove discount first to proceed to payment"
                     ),
                     style = MaterialTheme.typography.labelSmall,
-                    color = TraderTheme.financial.debit,
+                    color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.testTag("dock_unsupported_discount_warning")
                 )
             }
@@ -2561,15 +2570,16 @@ private fun ReviewCheckoutDock(
 
             // Single Authoritative Net Total Due + Primary Continue Action
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth().background(TraderTheme.palette.nav, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = if (shortWindow) 6.dp else 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = lang.tr("الصافي المطلوب للدفع", "Net Total Due"),
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = TraderTheme.palette.totalCaption
                     )
                     Text(
                         text = StitchBidiUtils.formatHumanMoney2dp(
@@ -2580,7 +2590,7 @@ private fun ReviewCheckoutDock(
                         style = MaterialTheme.typography.headlineMedium.copy(
                             fontWeight = FontWeight.Bold
                         ),
-                        color = MaterialTheme.colorScheme.primary,
+                        color = TraderTheme.palette.onTotal,
                         modifier = Modifier.testTag("invoice_net_total_text")
                     )
                 }
@@ -2603,10 +2613,12 @@ private fun ReviewCheckoutDock(
                         !state.isResumingDraft,
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
+                        containerColor = TraderTheme.palette.phoneAction,
+                        contentColor = TraderTheme.palette.onPhoneAction,
+                        disabledContainerColor = TraderTheme.palette.disabled,
+                        disabledContentColor = TraderTheme.palette.onDisabled
                     ),
-                    modifier = Modifier
+                    modifier = Modifier.weight(1f)
                         .heightIn(min = 52.dp)
                         .testTag("proceed_to_cash_payment_button")
                 ) {
@@ -2713,14 +2725,14 @@ internal fun CustomerPickerModalSheet(
 
             if (!allowed) {
                 Text(lang.tr("لا تملك صلاحية عرض الزبائن.", "You don’t have access to customers."))
-            } else OutlinedTextField(
+            } else TraderField(
                 value = searchQuery,
                 onValueChange = {
                     searchQuery = it
                     onSearchCustomers?.invoke(it)
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(10.dp),
+                label = { Text(lang.tr("بحث الزبائن", "Find a customer")) },
                 placeholder = {
                     Text(
                         text = lang.tr(
@@ -2734,7 +2746,7 @@ internal fun CustomerPickerModalSheet(
                     Icon(
                         imageVector = Icons.Default.Search,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = androidx.compose.material3.LocalContentColor.current
                     )
                 },
                 trailingIcon = {
@@ -2742,7 +2754,7 @@ internal fun CustomerPickerModalSheet(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
+                            color = androidx.compose.material3.LocalContentColor.current
                         )
                     } else if (searchQuery.isNotEmpty()) {
                         IconButton(
@@ -2785,10 +2797,11 @@ internal fun CustomerPickerModalSheet(
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -2862,7 +2875,7 @@ internal fun CustomerPickerModalSheet(
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -2874,7 +2887,7 @@ internal fun CustomerPickerModalSheet(
                                 )
                                 Text(
                                     text = listOfNotNull(
-                                        partyReference(cust.id, cust.code, cust.phone),
+                                        partyReference(cust.id, cust.code, cust.phone, state?.currentSession?.isDemoSession == true),
                                         cust.address(lang).takeIf { it.isNotBlank() }
                                     ).joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall,
@@ -2891,9 +2904,9 @@ internal fun CustomerPickerModalSheet(
                                 )
                                 if (wouldExceed) {
                                     Text(
-                                        text = lang.tr("سيتجاوز الحد", "Exceeds limit"),
+                                        text = lang.tr("تنبيه عند البيع الآجل", "Full credit alert"),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = financial.debit,
+                                        color = MaterialTheme.colorScheme.error,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -2924,11 +2937,11 @@ internal fun UnavailableSaleCustomer(
             style = MaterialTheme.typography.titleMedium
         )
         if (onChoose != null) {
-            Button(onClick = onChoose, modifier = Modifier.heightIn(min = 48.dp)) {
+            StitchPrimaryButton(onClick = onChoose, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(lang.tr("اختيار زبون", "Choose a customer"))
             }
         }
-        OutlinedButton(onClick = onClear, modifier = Modifier.heightIn(min = 48.dp).testTag("sale_use_walk_in")) {
+        StitchTonalButton(onClick = onClear, modifier = Modifier.heightIn(min = 48.dp).testTag("sale_use_walk_in")) {
             Text(lang.tr("متابعة البيع لزبون نقدي", "Continue as a walk-in sale"))
         }
     }

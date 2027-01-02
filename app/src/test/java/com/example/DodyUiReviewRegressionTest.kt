@@ -116,8 +116,8 @@ class DodyUiReviewRegressionTest {
         }
 
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Credit Limit: \u20660.00 JOD\u2069").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Available: \u20660.00 JOD\u2069").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Debt alert: \u20660.00 JOD\u2069").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Until alert: \u20660.00 JOD\u2069").assertIsDisplayed()
         composeTestRule.onNode(hasScrollToNodeAction())
             .performScrollToNode(hasTestTag("customer_detail_credit_usage_track"))
         composeTestRule.waitForIdle()
@@ -213,18 +213,18 @@ class DodyUiReviewRegressionTest {
         composeTestRule.onNodeWithText("\u206612.50 JOD\u2069 + \u206610.00 JOD\u2069")
             .performScrollTo()
             .assertIsDisplayed()
-        composeTestRule.onNodeWithText("Within safe credit ceiling (\u206627.50 JOD\u2069 available)")
+        composeTestRule.onNodeWithText("Until alert: \u206627.50 JOD\u2069")
             .performScrollTo()
             .assertIsDisplayed()
         composeTestRule.onNodeWithText(
             "Full amount (\u206610.00 JOD\u2069) will be debited to customer account. Cash received: \u20660.00 JOD\u2069."
         ).performScrollTo().assertIsDisplayed()
 
-        // Also check advisory unset-limit message uses isolated projected balance
+        // An unset alert still shows the isolated projected balance
         selectedCustomer = custNoLimit
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText(
-            "No credit limit set for customer (advisory) — Projected balance after sale: \u206622.50 JOD\u2069"
+            "\u206622.50 JOD\u2069"
         ).performScrollTo().assertIsDisplayed()
     }
 
@@ -317,7 +317,7 @@ class DodyUiReviewRegressionTest {
         assertEquals(0, composeTestRule.onAllNodesWithText("ILS", substring = true).fetchSemanticsNodes().size)
 
         // Customer collapsed subtitle & dock subtotal/discount use BiDi + business currency
-        composeTestRule.onNodeWithText("\u206612.50 JOD\u2069 • \u2066#ev_jod\u2069 · \u20660795556666\u2069").assertIsDisplayed()
+        composeTestRule.onNodeWithText("\u206612.50 JOD\u2069 • \u2066#c_rev_jod\u2069 · \u20660795556666\u2069").assertIsDisplayed()
         composeTestRule.onNodeWithText("Subtotal: \u206650.00 JOD\u2069").assertIsDisplayed()
         composeTestRule.onNodeWithText("Discount: - \u206650.00 JOD\u2069").assertIsDisplayed()
 
@@ -345,7 +345,7 @@ class DodyUiReviewRegressionTest {
         composeTestRule.onNodeWithTag("toggle_saved_drafts_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("saved_sale_drafts_card"))
-        composeTestRule.onNodeWithText("2 Bag • \u206645.00 JOD\u2069 • 2026-11-28 10:15").assertIsDisplayed()
+        composeTestRule.onNodeWithText("2 Bag • \u206645.00 JOD\u2069 • \u20662026-11-28 10:15\u2069").assertIsDisplayed()
 
         // Quotation fallback dialog formats net total in business currency without ₪
         composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("open_quotation_preview_button"))
@@ -447,28 +447,28 @@ class DodyUiReviewRegressionTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("target_checkbox_invoice_inv_usd_1").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Alloc USD").assertExists()
-        assertEquals(0, composeTestRule.onAllNodesWithText("Alloc JOD").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithText("Amount to apply\u00A0USD").assertExists()
+        assertEquals(0, composeTestRule.onAllNodesWithText("Amount to apply\u00A0JOD").fetchSemanticsNodes().size)
 
         // Customer AR
         dialogMode = "custAr"
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("المخصص USD").assertExists()
-        assertEquals(0, composeTestRule.onAllNodesWithText("المخصص JOD").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithText("المبلغ المخصّص\u00A0USD").assertExists()
+        assertEquals(0, composeTestRule.onAllNodesWithText("المبلغ المخصّص\u00A0JOD").fetchSemanticsNodes().size)
 
         // Supplier EN
         dialogMode = "supEn"
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("target_checkbox_purchase_pur_eur_1").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Alloc EUR").assertExists()
-        assertEquals(0, composeTestRule.onAllNodesWithText("Alloc JOD").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithText("Amount to apply\u00A0EUR").assertExists()
+        assertEquals(0, composeTestRule.onAllNodesWithText("Amount to apply\u00A0JOD").fetchSemanticsNodes().size)
 
         // Supplier AR
         dialogMode = "supAr"
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("المخصص EUR").assertExists()
-        assertEquals(0, composeTestRule.onAllNodesWithText("المخصص JOD").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithText("المبلغ المخصّص\u00A0EUR").assertExists()
+        assertEquals(0, composeTestRule.onAllNodesWithText("المبلغ المخصّص\u00A0JOD").fetchSemanticsNodes().size)
     }
 
     @Test

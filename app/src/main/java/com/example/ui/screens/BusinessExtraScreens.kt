@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import com.example.ui.components.DetailLine
+import com.example.ui.components.TraderDialog
+import com.example.ui.components.TraderFilter
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.TraderField
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -9,6 +15,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import com.example.ui.components.filterScrollHints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,6 +26,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -50,20 +59,17 @@ import androidx.compose.material.icons.filled.Store
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.SwitchAccount
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -98,12 +104,13 @@ import com.example.viewmodel.ReadStatus
 import com.example.model.UserSession
 import com.example.model.WesternFormatters
 import com.example.ui.components.AmountLine
-import com.example.ui.components.SelectAllNumericOutlinedTextField
+import com.example.ui.components.SelectAllNumericField
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
 import com.example.ui.components.StitchCard
 import com.example.ui.components.ListControls
+import com.example.ui.components.ListHeader
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
@@ -138,7 +145,8 @@ fun ExpensesScreen(
     state: TraderUiState,
     onOpenAddExpenseDialog: () -> Unit,
     onRetry: () -> Unit = {},
-    onDismissFeedback: () -> Unit = {}
+    onDismissFeedback: () -> Unit = {},
+    listState: LazyListState = rememberLazyListState()
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
@@ -180,477 +188,468 @@ fun ExpensesScreen(
         state.lastExpenseActionMessageEn
     }
 
-    Column(
+    LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .testTag("expenses_screen")
+            .testTag("expenses_screen"),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         ListControls {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
+            ListHeader(title = {
+                Column {
+                    Text(
+                        text = state.businessInfo.name(lang),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = lang.tr("المصاريف التشغيلية", "Operating Expenses"),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }) {
+                if (canManageExpenses) {
+                    Button(
+                        onClick = onOpenAddExpenseDialog,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("add_expense_button")
+                    ) {
+                        val pending = state.expenseRecovery != null
+                        Icon(if (pending) Icons.Default.Refresh else Icons.Default.Add, null, Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = state.businessInfo.name(lang),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = lang.tr("المصاريف التشغيلية", "Operating Expenses"),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
+                            text = if (pending) lang.tr("تحقّق من المصروف", "Check expense")
+                                else lang.tr("تسجيل مصروف", "Add expense"),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
                         )
                     }
+                }
+            }
 
-                    if (canManageExpenses) {
-                        Button(
-                            onClick = onOpenAddExpenseDialog,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
+            // Cashier Role Notice
+            if (!canManageExpenses) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cashier_expense_restriction_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = lang.tr(
+                                "يمكنك عرض المصاريف فقط.",
+                                "You have read-only access to expenses."
                             ),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("add_expense_button")
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Feedback Banner
+            if (feedbackMessage != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (state.isExpenseActionError) MaterialTheme.colorScheme.errorContainer else financial.incomeContainer,
+                    border = BorderStroke(
+                        1.dp,
+                        if (state.isExpenseActionError) MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
+                        else financial.income.copy(alpha = 0.35f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("expense_feedback_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = feedbackMessage,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (state.isExpenseActionError) MaterialTheme.colorScheme.error else financial.income,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onDismissFeedback,
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            val pending = state.expenseRecovery != null
-                            Icon(if (pending) Icons.Default.Refresh else Icons.Default.Add, null, Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (pending) lang.tr("تحقّق من المصروف", "Check expense")
-                                    else lang.tr("تسجيل مصروف", "Add expense"),
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = lang.tr("إغلاق", "Dismiss"),
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 }
+            }
 
-                // Cashier Role Notice
-                if (!canManageExpenses) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("cashier_expense_restriction_banner")
-                    ) {
+            if (!demo) {
+                when (status) {
+                    ReadStatus.FAILED -> TextButton(onClick = onRetry) {
+                        Text(lang.tr("تعذر تحميل المصاريف. إعادة المحاولة", "Expenses unavailable. Retry"))
+                    }
+                    ReadStatus.LOADING -> Text(lang.tr("جارٍ تحميل المصاريف…", "Loading expenses…"))
+                    ReadStatus.READY -> Text(lang.tr("آخر ٥٠ مصروفًا كحد أقصى", "Up to 50 most recent expenses"))
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ListHeader(title = {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Lock,
+                                imageVector = Icons.Default.PointOfSale,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
                                 text = lang.tr(
-                                    "يمكنك عرض المصاريف فقط.",
-                                    "You have read-only access to expenses."
+                                    "فترة الصندوق: الوردية الحالية (\u2066${state.todayDate}\u2069)",
+                                    "Cash Period: Current Shift (\u2066${state.todayDate}\u2069)"
                                 ),
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = financial.warningContainer
+                        ) {
+                            Text(
+                                text = lang.tr("خصم نقدي مباشر", "Cash Drawer Deduction"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = financial.warning,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = lang.tr("إجمالي مصاريف الوردية", "Today's Shift Expenses"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        }
-                    }
-                }
-
-                // Feedback Banner
-                if (feedbackMessage != null) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (state.isExpenseActionError) financial.debitContainer else financial.incomeContainer,
-                        border = BorderStroke(
-                            1.dp,
-                            if (state.isExpenseActionError) financial.debit.copy(alpha = 0.35f)
-                            else financial.income.copy(alpha = 0.35f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("expense_feedback_banner")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
                             Text(
-                                text = feedbackMessage,
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (state.isExpenseActionError) financial.debit else financial.income,
-                                modifier = Modifier.weight(1f)
+                                text = StitchBidiUtils.formatIls(state.shiftExpensesIls),
+                                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                                color = financial.debit
                             )
-                            IconButton(
-                                onClick = onDismissFeedback,
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = lang.tr("إغلاق", "Dismiss"),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (!demo) {
-                    when (status) {
-                        ReadStatus.FAILED -> TextButton(onClick = onRetry) {
-                            Text(lang.tr("تعذر تحميل المصاريف. إعادة المحاولة", "Expenses unavailable. Retry"))
-                        }
-                        ReadStatus.LOADING -> Text(lang.tr("جارٍ تحميل المصاريف…", "Loading expenses…"))
-                        ReadStatus.READY -> Text(lang.tr("آخر ٥٠ مصروفًا كحد أقصى", "Up to 50 most recent expenses"))
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f, fill = false),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PointOfSale,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = lang.tr(
-                                        "فترة الصندوق: الوردية الحالية (${state.todayDate})",
-                                        "Cash Period: Current Shift (${state.todayDate})"
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = financial.warningContainer
-                            ) {
-                                Text(
-                                    text = lang.tr("خصم نقدي مباشر", "Cash Drawer Deduction"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = financial.warning,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Bottom
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = lang.tr("إجمالي مصاريف الوردية", "Today's Shift Expenses"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = StitchBidiUtils.formatIls(state.shiftExpensesIls),
-                                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = financial.debit
-                                )
-                                Text(
-                                    text = lang.tr(
-                                        "${todayExpenses.size} سندات مقيدة بالوردية",
-                                        "${todayExpenses.size} shift vouchers"
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = lang.tr("إجمالي كل السجلات", "All-Time Recorded"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = StitchBidiUtils.formatIls(state.totalExpensesIls),
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = lang.tr(
-                                        "${state.expenses.size} سند إجمالي",
-                                        "${state.expenses.size} total entries"
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Search & Filter Row
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("expenses_search_input"),
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = { searchQuery = "" },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = lang.tr("مسح", "Clear"),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    },
-                    placeholder = {
-                        Text(
-                            text = lang.tr("ابحث في البيان أو التاريخ...", "Search description or date..."),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                )
-
-                // Category Chips Row (48dp min touch targets)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = selectedCategory == null,
-                        onClick = { selectedCategory = null },
-                        label = {
-                            Text(
-                                lang.tr(
-                                    "الكل (${WesternFormatters.formatInt(state.expenses.size)})",
-                                    "All (${WesternFormatters.formatInt(state.expenses.size)})"
-                                )
-                            )
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    )
-                    val categories = if (demo) ExpenseCategory.entries.map { it.label(lang) }
-                        else state.expenses.map { it.categoryLabel(lang) }.distinct()
-                    categories.forEach { label ->
-                        FilterChip(
-                            selected = selectedCategory == label,
-                            onClick = { selectedCategory = label.takeUnless { it == selectedCategory } },
-                            label = { Text(label) },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        )
-                    }
-                }
-        }
-
-
-        // Expenses Ledger List
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (selectedCategory != null || searchQuery.isNotBlank()) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
                             Text(
                                 text = lang.tr(
-                                    "نتائج التصفية (${filteredExpenses.size} سند)",
-                                    "Filtered results (${filteredExpenses.size} entries)"
+                                    when (todayExpenses.size) {
+                                        1 -> "سند واحد بالوردية"
+                                        2 -> "سندان بالوردية"
+                                        in 3..10 -> "${todayExpenses.size} سندات بالوردية"
+                                        else -> "${todayExpenses.size} سند بالوردية"
+                                    },
+                                    if (todayExpenses.size == 1) "1 shift voucher" else "${todayExpenses.size} shift vouchers"
                                 ),
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = lang.tr("إجمالي كل السجلات", "All-Time Recorded"),
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = filteredTotals,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                color = financial.debit
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (filteredExpenses.isEmpty() && status == ReadStatus.READY) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 16.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Receipt,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(36.dp)
+                                text = StitchBidiUtils.formatIls(state.totalExpensesIls),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = lang.tr("لا توجد مصاريف مطابقة للبحث", "No matching expenses found"),
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                            )
-                            if (searchQuery.isNotBlank() || selectedCategory != null) {
-                                OutlinedButton(
-                                    onClick = {
-                                        searchQuery = ""
-                                        selectedCategory = null
+                                text = lang.tr(
+                                    when (state.expenses.size) {
+                                        1 -> "سند واحد إجمالاً"
+                                        2 -> "سندان إجمالاً"
+                                        in 3..10 -> "${state.expenses.size} سندات إجمالاً"
+                                        else -> "${state.expenses.size} سند إجمالاً"
                                     },
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                ) {
-                                    Text(lang.tr("إعادة ضبط البحث", "Reset filters"))
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                items(filteredExpenses, key = { it.id }) { expense ->
-                    val isToday = shopDay != null && expense.date.startsWith(shopDay)
-                    Card(
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("expense_row_${expense.id}")
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(expenseCategoryIcon(expense.category), contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
-
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(
-                                        text = expense.title(lang),
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.surfaceVariant
-                                        ) {
-                                            Text(
-                                                text = expense.categoryLabel(lang),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        if (expense.date.isNotEmpty()) Text(
-                                            text = "• ${expense.date}",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                        if (isToday) {
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = MaterialTheme.colorScheme.primaryContainer
-                                            ) {
-                                                Text(
-                                                    text = lang.tr("وردية اليوم", "Today"),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    fontWeight = FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (!expense.reversed) {
-                                        Text(
-                                            text = expense.voucherNumber ?: lang.tr("سند #${expense.id.takeLast(4)}", "Voucher #${expense.id.takeLast(4)}"),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-
-                            val label = when {
-                                expense.reversed -> lang.tr("تم العكس", "Reversed")
-                                expense.amountExact.signum() > 0 -> lang.expenseDeductionLabel()
-                                else -> lang.tr("المبلغ", "Amount")
-                            }
-                            AmountLine(
-                                label, state.businessInfo.expenseMoney(expense.amountExact, expense.currency, lang),
-                                valueColor = if (expense.reversed) MaterialTheme.colorScheme.onSurfaceVariant else financial.debit
+                                    if (state.expenses.size == 1) "1 total entry" else "${state.expenses.size} total entries"
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 }
             }
 
+            // Search & Filter Row
+            TraderField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("expenses_search_input"),
+                singleLine = true,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = lang.tr("مسح", "Clear"),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                },
+                label = { Text(lang.tr("بحث المصروفات", "Find an expense")) },
+                placeholder = {
+                    Text(
+                        text = lang.tr("ابحث في البيان أو التاريخ...", "Search description or date..."),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            )
+
+            // Category Chips Row (48dp min touch targets)
+            val categoriesScroll = rememberScrollState()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .filterScrollHints(categoriesScroll)
+                    .horizontalScroll(categoriesScroll),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TraderFilter(
+                    selected = selectedCategory == null,
+                    onClick = { selectedCategory = null },
+                    label = {
+                        Text(
+                            lang.tr(
+                                "الكل (${WesternFormatters.formatInt(state.expenses.size)})",
+                                "All (${WesternFormatters.formatInt(state.expenses.size)})"
+                            )
+                        )
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("expenses_filter_ALL")
+                )
+                val categories = if (demo) ExpenseCategory.entries.map { it.label(lang) }
+                    else state.expenses.map { it.categoryLabel(lang) }.distinct()
+                categories.forEach { label ->
+                    TraderFilter(
+                        selected = selectedCategory == label,
+                        onClick = { selectedCategory = label.takeUnless { it == selectedCategory } },
+                        label = { Text(label) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+            }
+        }
+        if (selectedCategory != null || searchQuery.isNotBlank()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = lang.tr(
+                                "نتائج التصفية (${filteredExpenses.size} سند)",
+                                "Filtered results (${filteredExpenses.size} entries)"
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = filteredTotals,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                            color = financial.debit
+                        )
+                    }
+                }
+            }
+        }
+
+        if (filteredExpenses.isEmpty() && status == ReadStatus.READY) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Receipt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Text(
+                            text = lang.tr("لا توجد مصاريف مطابقة للبحث", "No matching expenses found"),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                        if (searchQuery.isNotBlank() || selectedCategory != null) {
+                            StitchTonalButton(
+                                onClick = {
+                                    searchQuery = ""
+                                    selectedCategory = null
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(lang.tr("إعادة ضبط البحث", "Reset filters"))
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            items(filteredExpenses, key = { it.id }) { expense ->
+                val isToday = shopDay != null && expense.date.startsWith(shopDay)
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("expense_row_${expense.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(expenseCategoryIcon(expense.category), contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = expense.title(lang),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                DetailLine {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant
+                                    ) {
+                                        Text(
+                                            text = expense.categoryLabel(lang),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    if (expense.date.isNotEmpty()) Text(
+                                        text = "• \u2066${expense.date}\u2069",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    if (isToday) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = lang.tr("وردية اليوم", "Today"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (!expense.reversed) {
+                                    Text(
+                                        text = expense.voucherNumber ?: lang.tr("سند", "Voucher") +
+                                            " \u2066#${if (demo) expense.id else expense.id.takeLast(4)}\u2069",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = MonoFontFamily,
+                                            textDirection = androidx.compose.ui.text.style.TextDirection.Content
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        val label = when {
+                            expense.reversed -> lang.tr("تم العكس", "Reversed")
+                            expense.amountExact.signum() > 0 -> lang.expenseDeductionLabel()
+                            else -> lang.tr("المبلغ", "Amount")
+                        }
+                        AmountLine(
+                            label, state.businessInfo.expenseMoney(expense.amountExact, expense.currency, lang),
+                            valueColor = if (expense.reversed) MaterialTheme.colorScheme.onSurfaceVariant else financial.debit
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -670,7 +669,7 @@ private fun ExpenseRecoveryDialog(
     val lang = state.language
     val retry = recovery as? ExpenseRecovery.Retry
     val busy = state.isActionBusy
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
         title = { Text(lang.tr("تأكيد المصروف السابق", "Check previous expense")) },
         text = {
@@ -694,7 +693,7 @@ private fun ExpenseRecoveryDialog(
             }
         },
         confirmButton = {
-            Button(enabled = !busy, modifier = Modifier.heightIn(min = 48.dp), onClick = {
+            StitchPrimaryButton(enabled = !busy, modifier = Modifier.heightIn(min = 48.dp), onClick = {
                 if (retry == null) onRetry()
                 else onConfirmExpense(retry.description, ExpenseCategory.OTHER, retry.amount, retry.category.id)
             }) {
@@ -734,9 +733,8 @@ fun AddExpenseDialog(
     val amountReview = StitchBidiUtils.reviewMoney(parsedAmount, currency, lang)
     val quickPresets = listOf(20, 50, 60, 100, 200)
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(16.dp),
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -774,9 +772,9 @@ fun AddExpenseDialog(
                         )
                         Text(
                             text = if (demo) lang.tr(
-                                "الوردية: ${state.todayDate} • المسؤول: ${state.currentSession.name}",
-                                "Shift: ${state.todayDate} • By: ${state.currentSession.name}"
-                            ) else lang.tr("المسؤول: ${state.currentSession.name}", "By ${state.currentSession.name}"),
+                                "الوردية: \u2066${state.todayDate}\u2069 • المسؤول: \u2068${state.currentSession.name}\u2069",
+                                "Shift: \u2066${state.todayDate}\u2069 • By: \u2068${state.currentSession.name}\u2069"
+                            ) else lang.tr("المسؤول: \u2068${state.currentSession.name}\u2069", "By \u2068${state.currentSession.name}\u2069"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -785,7 +783,7 @@ fun AddExpenseDialog(
 
                 // Amount Field
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SelectAllNumericOutlinedTextField(
+                    SelectAllNumericField(
                         value = amountText,
                         onValueChange = {
                             amountText = WesternFormatters.decimalEdit(it)
@@ -795,7 +793,6 @@ fun AddExpenseDialog(
                         placeholder = { Text("0.00") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         textStyle = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -803,15 +800,10 @@ fun AddExpenseDialog(
                     )
 
                     // Quick Amount Presets (ST-45 v02)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    DetailLine {
                         quickPresets.forEach { preset ->
                             val isSelected = parsedAmount.compareTo(preset.toBigDecimal()) == 0
-                            FilterChip(
+                            TraderFilter(
                                 selected = isSelected,
                                 onClick = {
                                     amountText = preset.toString()
@@ -825,7 +817,7 @@ fun AddExpenseDialog(
                 }
 
                 // Description Field
-                OutlinedTextField(
+                TraderField(
                     value = titleText,
                     onValueChange = {
                         titleText = it
@@ -841,29 +833,22 @@ fun AddExpenseDialog(
                         )
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("expense_title_input")
                 )
 
-                // Category Selection
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Keep the selected category visible in the same vertical flow as the other fields.
+                Column(Modifier.testTag("expense_category_row"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = lang.tr("تصنيف المصروف *", "Expense Category *"),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("expense_category_row")
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    DetailLine {
                         if (state.serverExpenseCategories.isNotEmpty()) {
                             state.serverExpenseCategories.forEach { serverCat ->
-                                FilterChip(
+                                TraderFilter(
                                     selected = selectedServerCategoryId == serverCat.id,
                                     onClick = {
                                         selectedServerCategoryId = serverCat.id
@@ -886,7 +871,7 @@ fun AddExpenseDialog(
                             }
                         } else {
                             ExpenseCategory.entries.forEach { cat ->
-                                FilterChip(
+                                TraderFilter(
                                     selected = selectedCategory == cat,
                                     onClick = { selectedCategory = cat },
                                     leadingIcon = {
@@ -932,7 +917,7 @@ fun AddExpenseDialog(
                     Text(
                         text = localError!!,
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = financial.debit
+                        color = MaterialTheme.colorScheme.error
                     )
                 }
             }
@@ -1038,10 +1023,9 @@ fun ShiftCloseDialog(
         }
     }
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
-        shape = RoundedCornerShape(16.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
+
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1130,7 +1114,7 @@ fun ShiftCloseDialog(
                             )
                         }
                         if (isDemo) {
-                            OutlinedButton(
+                            StitchTonalButton(
                                 onClick = {
                                     val bookCashStr = WesternFormatters.formatNumber(state.expectedBookCashIls).removeSuffix(".00")
                                     localInput = bookCashStr
@@ -1171,7 +1155,7 @@ fun ShiftCloseDialog(
                     }
                 } else {
                     // Counted Cash Input Field
-                    SelectAllNumericOutlinedTextField(
+                    SelectAllNumericField(
                         value = localInput,
                         onValueChange = { raw ->
                             val sanitized = WesternFormatters.decimalEdit(raw)
@@ -1191,15 +1175,19 @@ fun ShiftCloseDialog(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         enabled = !isReadOnly,
-                        isError = localValidationError != null || serverError != null,
-                        shape = RoundedCornerShape(10.dp),
+                        isError = !isReadOnly && (localValidationError != null || serverError != null),
+                        errorDescription = localValidationError ?: serverError,
+                        supportingText = (localValidationError ?: serverError)?.takeUnless { isReadOnly }?.let { message ->
+                            { Text(message, Modifier.testTag("shift_close_dialog_error").semantics(mergeDescendants = true) {}) }
+                        },
+
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("shift_close_counted_cash_input")
                     )
 
                     // Notes Input Field
-                    OutlinedTextField(
+                    TraderField(
                         value = localNotes,
                         onValueChange = {
                             localNotes = it
@@ -1209,7 +1197,7 @@ fun ShiftCloseDialog(
                         placeholder = { Text(lang.tr("أي ملاحظات بخصوص الجرد أو الفروقات...", "Notes on count or variance...")) },
                         maxLines = 3,
                         enabled = !isReadOnly,
-                        shape = RoundedCornerShape(10.dp),
+
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("shift_close_notes_input")
@@ -1218,7 +1206,7 @@ fun ShiftCloseDialog(
 
                 // Error Message Banner (truthful server error or local validation)
                 val displayedError = localValidationError ?: serverError
-                if (!displayedError.isNullOrBlank()) {
+                if (isReadOnly && !displayedError.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
@@ -1328,6 +1316,7 @@ fun ShiftCloseDialog(
     )
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun DemoReports(
     state: TraderUiState,
@@ -1384,19 +1373,18 @@ internal fun DemoReports(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                     // Opening Float Preset Chips (ST-42)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = lang.tr("عهدة افتتاح الوردية:", "Opening Float:"),
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                         )
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        androidx.compose.foundation.layout.FlowRow(
+                            Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             listOf(250.0, 350.0, 500.0).forEach { floatAmt ->
                                 val isSel = abs(state.startingDrawerCashIls - floatAmt) < 0.01
-                                FilterChip(
+                                TraderFilter(
                                     selected = isSel,
                                     onClick = { onUpdateOpeningCash(floatAmt) },
                                     label = { Text(StitchBidiUtils.formatIls(floatAmt)) },
@@ -1414,26 +1402,25 @@ internal fun DemoReports(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SelectAllNumericOutlinedTextField(
+                        SelectAllNumericField(
                             value = state.countedPhysicalCashText,
                             onValueChange = onUpdateCountedCashText,
                             label = {
                                 Text(
                                     lang.tr(
-                                        "الجرد الفعلي النقدي بالدرج (₪)",
-                                        "Actual Counted Cash in Drawer (₪)"
+                                        "النقد المعدود (₪)",
+                                        "Cash counted (₪)"
                                     )
                                 )
                             },
                             placeholder = { Text(WesternFormatters.formatNumber(state.expectedBookCashIls)) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("shift_counted_cash_input")
                         )
-                        OutlinedButton(
+                        StitchTonalButton(
                             onClick = {
                                 onUpdateCountedCashText(
                                     WesternFormatters.formatNumber(state.expectedBookCashIls).removeSuffix(".00")
@@ -1452,14 +1439,12 @@ internal fun DemoReports(
                     }
 
                     // Quick Cash Addition Chips (ST-43)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    androidx.compose.foundation.layout.FlowRow(
+                        Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         listOf(20, 50, 100, 200).forEach { bill ->
-                            FilterChip(
+                            TraderFilter(
                                 selected = false,
                                 onClick = {
                                     val current = state.countedPhysicalCashIls ?: 0.0
@@ -1481,14 +1466,14 @@ internal fun DemoReports(
                             color = when {
                                 isExact -> financial.incomeContainer
                                 isSurplus -> financial.warningContainer
-                                else -> financial.debitContainer
+                                else -> MaterialTheme.colorScheme.errorContainer
                             },
                             border = BorderStroke(
                                 1.dp,
                                 when {
                                     isExact -> financial.income.copy(alpha = 0.35f)
                                     isSurplus -> financial.warning.copy(alpha = 0.35f)
-                                    else -> financial.debit.copy(alpha = 0.35f)
+                                    else -> MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
                                 }
                             ),
                             modifier = Modifier.fillMaxWidth()
@@ -1510,7 +1495,7 @@ internal fun DemoReports(
                                         tint = when {
                                             isExact -> financial.income
                                             isSurplus -> financial.warning
-                                            else -> financial.debit
+                                            else -> MaterialTheme.colorScheme.error
                                         },
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -1532,7 +1517,7 @@ internal fun DemoReports(
                                     color = when {
                                         isExact -> financial.income
                                         isSurplus -> financial.warning
-                                        else -> financial.debit
+                                        else -> MaterialTheme.colorScheme.error
                                     },
                                     modifier = Modifier.testTag("shift_cash_variance_text")
                                 )
@@ -1565,7 +1550,7 @@ internal fun DemoReports(
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
-                        OutlinedButton(
+                        StitchTonalButton(
                             onClick = { onToggleShiftClose(!state.isShiftClosedPreview) },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
@@ -1662,41 +1647,41 @@ fun UserProfileScreen(
 ) {
     val lang = state.language
     val session = state.currentSession
-    LazyColumn(
+    // Keep the small, fixed set of account actions composed even with enlarged text.
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .testTag("user_profile_screen"),
-        contentPadding = PaddingValues(16.dp),
+            .testTag("user_profile_screen")
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        item {
-            StitchCard(modifier = Modifier.testTag("profile_security_session_preview_card")) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (state.isScopeInvalidated) {
-                        Text(lang.tr("يرجى تسجيل الدخول مجدداً.", "Please sign in again."))
-                    } else {
-                        Text(
-                            text = if (session.isDemoSession) lang.tr("حساب تجريبي", "Demo account")
-                                else lang.tr("الحساب الحالي", "Signed in as"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = session.name.ifBlank { lang.tr("الاسم غير متاح", "Name unavailable") },
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        if (session.isDemoSession) {
-                            StitchBadge(text = session.role.label(lang))
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        BusinessDetails(state, showContacts = false)
+        StitchCard(modifier = Modifier.testTag("profile_security_session_preview_card")) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (state.isScopeInvalidated) {
+                    Text(lang.tr("يرجى تسجيل الدخول مجدداً.", "Please sign in again."))
+                } else {
+                    Text(
+                        text = if (session.isDemoSession) lang.tr("حساب تجريبي", "Demo account")
+                            else lang.tr("الحساب الحالي", "Signed in as"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = session.name.ifBlank { lang.tr("الاسم غير متاح", "Name unavailable") },
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    if (session.isDemoSession) {
+                        StitchBadge(text = session.role.label(lang))
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    BusinessDetails(state, showContacts = false)
                 }
             }
         }
 
-        if (session.isDemoSession && !state.isScopeInvalidated) item {
+        if (session.isDemoSession && !state.isScopeInvalidated) {
             var expanded by rememberSaveable { mutableStateOf(false) }
             StitchCard(contentPadding = PaddingValues(8.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1715,7 +1700,7 @@ fun UserProfileScreen(
                     if (expanded) {
                         Column(Modifier.testTag("demo_role_switcher_card")) {
                             state.availableUsers.filter { it.isDemoSession }.forEach { user ->
-                                FilterChip(
+                                TraderFilter(
                                     selected = session.id == user.id,
                                     onClick = { onSwitchUser(user) },
                                     label = { Text("${user.name} (${user.role.label(lang)})") },
@@ -1730,16 +1715,16 @@ fun UserProfileScreen(
                 }
             }
         }
-        if (!state.isScopeInvalidated && onOpenSettings != null) item {
+        if (!state.isScopeInvalidated && onOpenSettings != null) {
             TextButton(
                 onClick = onOpenSettings,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("profile_open_settings")
             ) { Text(lang.tr("إعدادات المتجر", "Store settings")) }
         }
-        if (!session.isDemoSession && !state.isScopeInvalidated && onSignOut != null) item {
+        if (!session.isDemoSession && !state.isScopeInvalidated && onSignOut != null) {
             ProfileSignOut(state, onSignOut)
         }
-        item { AppVersion(lang) }
+        AppVersion(lang)
     }
 }
 
@@ -1752,7 +1737,7 @@ private fun ProfileSignOut(state: TraderUiState, onSignOut: () -> Unit) {
     var confirming by remember(state.currentSession) { mutableStateOf(false) }
     val label = lang.tr("تسجيل الخروج", "Sign out")
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        OutlinedButton(
+        StitchTonalButton(
             onClick = { confirming = true },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("profile_sign_out")
@@ -1765,7 +1750,7 @@ private fun ProfileSignOut(state: TraderUiState, onSignOut: () -> Unit) {
         }
     }
     if (confirming) {
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = { confirming = false },
             text = {
                 // Scroll the heading with the warnings so the actions stay reachable in short windows.
@@ -1820,7 +1805,7 @@ private fun ProfileSignOut(state: TraderUiState, onSignOut: () -> Unit) {
                 }
             },
             confirmButton = {
-                Button(
+                StitchPrimaryButton(
                     onClick = {
                         if (confirming && !busy) {
                             confirming = false
@@ -1999,9 +1984,9 @@ fun BusinessSettingsScreen(
                                     )
                                     Text(
                                         text = (state.connectedPrinter?.let {
-                                            lang.tr("محاكاة: ${it.name}", "Simulated: ${it.name}")
+                                            lang.tr("محاكاة:", "Simulated:") + " \u2068${it.name}\u2069"
                                         } ?: lang.tr("طابعة البلوتوث الافتراضية (محاكاة)", "Default Bluetooth Printer (Simulated)")) +
-                                            " • ${state.receiptPaperWidthMm}mm",
+                                            "\n\u2066${state.receiptPaperWidthMm} mm\u2069",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -2025,13 +2010,13 @@ fun BusinessSettingsScreen(
                     AppVersion(lang)
 
                     if (onResetDemoData != null) {
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = { showResetDialog = true },
                             shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
                             ),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
@@ -2055,9 +2040,8 @@ fun BusinessSettingsScreen(
 
     // Confirmation Dialog for In-Memory Reset (ST-51 v02)
     if (showResetDialog && onResetDemoData != null) {
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = { showResetDialog = false },
-            shape = RoundedCornerShape(16.dp),
             title = {
                 Text(
                     text = lang.tr("تأكيد إعادة ضبط البيانات المحلية", "Confirm Local Session Reset"),
@@ -2066,6 +2050,7 @@ fun BusinessSettingsScreen(
             },
             text = {
                 Text(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     text = lang.tr(
                         "سيؤدي هذا الإجراء إلى مسح العمليات المخزنة محلياً للجلسة الحالية وإعادة تهيئة السجلات.",
                         "This action will clear locally stored transactions for the current session and reinitialize records."

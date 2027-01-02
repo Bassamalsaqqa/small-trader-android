@@ -61,6 +61,10 @@ import com.example.model.PrinterStatus
 import com.example.model.WesternFormatters
 import com.example.model.BasketItem
 import com.example.ui.screens.InvoicesHistoryScreen
+import com.example.ui.screens.InvoiceHistoryControls
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 import com.example.ui.screens.ReceiptScreen
 import com.example.ui.screens.RecentInvoiceRow
 import com.example.ui.screens.resolveReceiptAmounts
@@ -621,6 +625,43 @@ class InvoiceDraftPresentationTest {
                 .assertTextEquals("Couldn’t copy or share. Check that you’re signed in and reopen the document.")
             assertNull(org.robolectric.Shadows.shadowOf(app).nextStartedActivity)
             assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        }
+    }
+
+    @Test
+    fun touchReturnKeepsQueryFilterAndOpenedRowInBothDirections() {
+        val seed = TraderUiState()
+        val invoice = MerchantReadAdapter.toDomainInvoiceRecord(item("12.000", "posted"))
+        val active = mutableStateOf(true)
+        val language = mutableStateOf(AppLanguage.AR)
+        val controls = InvoiceHistoryControls()
+        compose.setContent {
+            SmallTraderTheme(isRtl = language.value == AppLanguage.AR) {
+                if (active.value) InvoicesHistoryScreen(
+                    seed.copy(
+                        currentSession = seed.currentSession.copy(isDemoSession = false, permissions = setOf("sales.invoice.view")),
+                        readStatus = mapOf(TraderScreen.INVOICES_HISTORY to ReadStatus.READY),
+                        invoices = listOf(invoice), language = language.value
+                    ),
+                    onOpenInvoice = { active.value = false }, onStartNewSale = {}, controls = controls
+                )
+            }
+        }
+        for (lang in listOf(AppLanguage.AR, AppLanguage.EN)) {
+            compose.runOnIdle { language.value = lang }
+            val search = compose.onNodeWithTag("invoice_search_input")
+            search.performTextReplacement("801")
+            compose.onNodeWithTag("invoice_filter_CREDIT").performScrollTo().performClick()
+            val row = compose.onNodeWithTag("recent_invoice_801")
+            row.performScrollTo().performTouchInput { click() }
+            compose.runOnIdle {
+                assertFalse(active.value)
+                assertEquals(invoice.id, controls.openedId)
+                active.value = true
+            }
+            row.assertIsDisplayed().assertIsFocused()
+            assertEquals("801", controls.query)
+            assertEquals("CREDIT", controls.filter.name)
         }
     }
 
@@ -1551,7 +1592,7 @@ class InvoiceDraftPresentationTest {
                 assertFalse(text.contains(customer.nameAr))
                 assertFalse(text.contains(customer.phone!!))
                 assertFalse(text.contains("741.21"))
-                assertFalse(text.contains("Credit Limit") || text.contains("سقف الائتمان"))
+                assertFalse(text.contains("Debt alert") || text.contains("تنبيه الدين") || text.contains("Credit Limit") || text.contains("سقف الائتمان"))
             }
             assertStatementIdentity(reviewedText)
             compose.onNodeWithTag(share).performClick()
@@ -1974,6 +2015,8 @@ class InvoiceDraftPresentationTest {
         compose.onNodeWithTag(button).performClick()
         val sample = "Demo statement\nAmal 12.34 USD"
         preview.assertTextEquals(sample)
+        compose.onNodeWithText("Preview before copying").assertIsDisplayed()
+        compose.onNodeWithText("Demo statement").assertDoesNotExist()
         share.assertDoesNotExist()
         compose.onNodeWithTag("copy_customer_statement_button").performClick()
         val clipboard = app.getSystemService(ClipboardManager::class.java)!!

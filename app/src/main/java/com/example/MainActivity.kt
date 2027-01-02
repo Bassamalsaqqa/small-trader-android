@@ -26,9 +26,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.TraderScreen
+import com.example.model.AppLanguage
 import com.example.ui.components.BluetoothPrinterModalSheet
 import com.example.ui.components.CustomQuickItemDialog
 import com.example.ui.components.SimulatedBarcodeScannerSheet
@@ -98,10 +100,20 @@ class MainActivity : ComponentActivity() {
                     SmallTraderApp()
                 }
                 com.example.ui.navigation.AppLaunchTarget.UNCONFIGURED -> {
-                    com.example.ui.staff.StaffUnconfiguredScreen(lang = com.example.model.AppLanguage.AR)
+                    UnconfiguredLaunch()
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun UnconfiguredLaunch() {
+    // Before a workspace exists, use only the local configuration and the usual Arabic default.
+    val locale = LocalConfiguration.current.locales[0]
+    val lang = if (locale?.language == AppLanguage.EN.code) AppLanguage.EN else AppLanguage.AR
+    SmallTraderTheme(isRtl = lang.isRtl) {
+        com.example.ui.staff.StaffUnconfiguredScreen(lang)
     }
 }
 
@@ -145,7 +157,9 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
 
     SmallTraderTheme(
         darkTheme = state.isDarkTheme,
-        isRtl = state.language.isRtl
+        isRtl = state.language.isRtl,
+        navyHeader = true,
+        navyDock = state.isRootDestination
     ) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -153,7 +167,10 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
             topBar = {
                 SmallTraderTopBar(
                     state = state,
-                    onNavigateBack = { traderViewModel.navigateBack() },
+                    onNavigateBack = {
+                        if (state.currentScreen == TraderScreen.SUPPLIER_DETAIL) traderViewModel.resetSupplierSettlementTargets()
+                        traderViewModel.navigateBack()
+                    },
                     onNavigateTo = { target -> traderViewModel.navigateTo(target) },
                     onToggleLanguage = traderViewModel::toggleLanguage
                 )
@@ -502,7 +519,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                             val reviewed = state
                             CustomerDetailScreen(
                                 state = reviewed,
-                                onBack = { traderViewModel.navigateBack() },
+                                onBack = null, // The app bar owns Back.
                                 onOpenPaymentDialog = { traderViewModel.openPaymentCollectionDialog(true) },
                                 onStartSaleForCustomer = { cust ->
                                     traderViewModel.assignCustomerToSale(cust)
@@ -510,12 +527,6 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                                 },
                                 onOpenInvoice = { inv -> traderViewModel.openInvoiceReceipt(inv) },
                                 onDismissFeedback = traderViewModel::dismissCustomerFeedback,
-                                onUpdateCustomer = { cid, name, phone, addr, limit ->
-                                    traderViewModel.updateCustomer(cid, name, phone, addr, limit)
-                                },
-                                onUpdateCustomerWithResult = { cid, name, phone, addr, limit, onComplete ->
-                                    traderViewModel.updateCustomer(cid, name, phone, addr, limit, onComplete)
-                                },
                                 onUpdateCustomerWithDetails = { cid, name, phone, addr, upPhone, upAddr, upLimit, limitExact, onComplete ->
                                     traderViewModel.updateCustomer(cid, name, phone, addr, upPhone, upAddr, upLimit, limitExact, onComplete)
                                 },
@@ -555,10 +566,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                             SupplierDetailScreen(
                                 state = state,
                                 onRetryPurchaseHistory = traderViewModel::retryPurchaseHistory,
-                                onBack = {
-                                    traderViewModel.resetSupplierSettlementTargets()
-                                    traderViewModel.navigateBack()
-                                },
+                                onBack = null, // The app bar owns Back.
                                 onPaySupplierExactWithResult = { sup, amount, note, paymentId, allocations, onComplete ->
                                     traderViewModel.paySupplierAmountExactResult(
                                         supplierId = sup.id,
@@ -732,6 +740,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                     val cust = state.selectedCustomerForDetail!!
                     screenStates.SaveableStateProvider("collection_${state.currentSession.id}_${cust.id}") {
                     CustomerPaymentCollectionDialog(
+                        demo = state.currentSession.isDemoSession,
                         customer = cust,
                         lang = state.language,
                         onDismiss = {

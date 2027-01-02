@@ -194,7 +194,7 @@ class MerchantRound3EngineeringTest {
         // Seeded bills all have remaining balances owed:
         // pb_01: 1750 - 550 = 1200.00 ILS (OPEN PAYABLE)
         // pb_02: 650 - 200 = 450.00 ILS (OPEN PAYABLE)
-        // pb_03: 850 - 0 = 850.00 ILS (OPEN PAYABLE)
+        // pb_03: 318 - 0 = 318.00 ILS (OPEN PAYABLE)
         val openPayableBills = bills.filter { it.remainingPayableIls > 0.005 }
         val fullyPaidBills = bills.filter { it.remainingPayableIls <= 0.005 }
 

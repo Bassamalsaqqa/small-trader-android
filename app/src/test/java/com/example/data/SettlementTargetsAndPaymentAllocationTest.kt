@@ -901,9 +901,9 @@ class SettlementTargetsAndPaymentAllocationTest {
             }
         }
 
-        composeTestRule.onNodeWithTag("target_checkbox_invoice_inv_ui_1").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("target_checkbox_invoice_inv_ui_1").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("target_checkbox_invoice_inv_ui_1").performClick()
-        composeTestRule.onNodeWithTag("customer_allocation_summary_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("customer_allocation_summary_card").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("confirm_customer_payment_button").performClick()
 
         assertNotNull(confirmedAllocs)
@@ -939,8 +939,8 @@ class SettlementTargetsAndPaymentAllocationTest {
             }
         }
 
-        composeTestRule.onNodeWithTag("customer_targets_continuation_banner").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("load_more_targets_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("customer_targets_continuation_banner").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("load_more_targets_button").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("load_more_targets_button").performClick()
         assertTrue("Load more callback must be triggered", loadMoreClicked)
     }
@@ -1022,9 +1022,9 @@ class SettlementTargetsAndPaymentAllocationTest {
             }
         }
 
-        composeTestRule.onNodeWithTag("target_checkbox_purchase_pur_ui_1").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("target_checkbox_purchase_pur_ui_1").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("target_checkbox_purchase_pur_ui_1").performClick()
-        composeTestRule.onNodeWithTag("supplier_allocation_summary_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("supplier_allocation_summary_card").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("confirm_supplier_payment_button").performClick()
 
         assertNotNull(confirmedAllocs)
@@ -1060,8 +1060,8 @@ class SettlementTargetsAndPaymentAllocationTest {
             }
         }
 
-        composeTestRule.onNodeWithTag("supplier_targets_continuation_banner").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("load_more_supplier_targets_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("supplier_targets_continuation_banner").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("load_more_supplier_targets_button").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("load_more_supplier_targets_button").performClick()
         assertTrue("Supplier load more callback must be triggered", loadMoreClicked)
     }
@@ -1121,7 +1121,7 @@ class SettlementTargetsAndPaymentAllocationTest {
 
         // Click target checkbox
         composeTestRule.onNodeWithTag("target_checkbox_invoice_inv_jod_1").performClick()
-        composeTestRule.onNodeWithTag("customer_allocation_summary_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("customer_allocation_summary_card").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("confirm_customer_payment_button").performClick()
 
         assertNotNull(confirmedAllocs)
@@ -1186,7 +1186,7 @@ class SettlementTargetsAndPaymentAllocationTest {
 
         // Click target checkbox
         composeTestRule.onNodeWithTag("target_checkbox_purchase_pur_jod_1").performClick()
-        composeTestRule.onNodeWithTag("supplier_allocation_summary_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("supplier_allocation_summary_card").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("confirm_supplier_payment_button").performClick()
 
         assertNotNull(confirmedAllocs)

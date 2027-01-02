@@ -131,7 +131,7 @@ class SaleCurrencyComposeTest {
         list.performScrollToNode(hasText(lang.tr("الكمية: 3 قطعة", "Qty: 3 pc"), substring = true))
         list.performScrollToNode(hasTestTag("toggle_saved_drafts_button"))
         compose.onNodeWithTag("toggle_saved_drafts_button").performClick()
-        list.performScrollToNode(hasText("$lines • \u206650.00 ₪\u2069 • 10:15"))
+        list.performScrollToNode(hasText("$lines • \u206650.00 ₪\u2069 • \u206610:15\u2069"))
         compose.runOnIdle {
             val pack = kg.copy(unitAr = "علبة", unitEn = "Box", conversionToBaseExact = BigDecimal("4"),
                 stockUnitAr = "قطعة", stockUnitEn = "pc")
@@ -152,6 +152,7 @@ class SaleCurrencyComposeTest {
         val scale = if (jod) 3 else 2
         val amount = BigDecimal(if (jod) "10.005" else "10.00")
         val expected = if (jod) "10.01 JOD" else "10.00 ₪"
+        val scannerAmount = if (jod) "\u206610.01\u00A0JOD\u2069" else "\u206610.00\u00A0₪\u2069"
         val product = OfflineDemoTraderRepository().getProducts().first().copy(
             priceExact = amount, saleCurrencyMinorUnits = scale, isStockTracked = false,
             taxRateExact = BigDecimal.ZERO, taxRateId = null, isTaxInclusive = false
@@ -195,7 +196,8 @@ class SaleCurrencyComposeTest {
                 home.assertTextContains(label)
                 for (scan in listOf(Step.SCAN, Step.FEEDBACK)) {
                     show(scan)
-                    scannerSummary().assertTextContains(label, substring = true)
+                    val scannerLabel = if (label == estimate) language.tr("تقديري", "Est.") + " " + scannerAmount else missing
+                    scannerSummary().assertTextContains(scannerLabel, substring = true)
                 }
                 show(Step.HOME)
             }
@@ -205,13 +207,12 @@ class SaleCurrencyComposeTest {
         show(Step.SALE)
         total("basket_subtotal_text")
         compose.onNodeWithTag("toggle_basket_drawer_button").performClick()
-        compose.onNodeWithText("$expected\u2069 ×", substring = true, useUnmergedTree = true)
-            .assertTextContains("= \u2066$expected", substring = true)
+        compose.onNodeWithText("$scannerAmount × 1 = $scannerAmount", useUnmergedTree = true).assertExists()
         for (scan in listOf(Step.SCAN, Step.FEEDBACK)) {
             show(scan)
             compose.onNodeWithTag("manual_barcode_input").assertExists()
             compose.onNodeWithText(language.tr("وضع المحاكاة", "Simulation")).assertDoesNotExist()
-            scannerSummary().assertTextContains(expected, substring = true)
+            scannerSummary().assertTextContains(scannerAmount, substring = true)
         }
         show(Step.REVIEW)
         total("invoice_net_total_text")

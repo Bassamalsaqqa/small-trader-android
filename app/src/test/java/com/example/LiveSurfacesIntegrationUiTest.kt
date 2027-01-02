@@ -351,6 +351,7 @@ class LiveSurfacesIntegrationUiTest {
             composeTestRule.runOnIdle {
                 state.value = state.value.copy(language = lang, currentSession = session, liveHomeMetrics = home)
             }
+            composeTestRule.onNodeWithText(lang.tr("الأرصدة الحالية", "Current balances")).assertExists()
             composeTestRule.onNodeWithText(unavailable).assertExists()
             composeTestRule.onNodeWithText("47.25 USD", substring = true).assertExists()
             composeTestRule.onNodeWithText("0.00 USD", substring = true).assertDoesNotExist()
@@ -746,7 +747,8 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.onNodeWithTag("receipt_historical_banner").assertIsDisplayed()
 
         // Server snapshot line item and quantity
-        composeTestRule.onNodeWithText("Server Grade Olive Oil 1L (3×)", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Server Grade Olive Oil 1L").assertIsDisplayed()
+        composeTestRule.onNodeWithText("\u2066× 3\u2069").assertIsDisplayed()
 
         composeTestRule.onNodeWithText("Customer: Al-Quds Mart").assertExists()
         composeTestRule.onNodeWithText("Local item", substring = true).assertDoesNotExist()

@@ -1,11 +1,21 @@
 package com.example
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -233,6 +243,13 @@ class NewSaleScreenDesignTest {
         composeTestRule.onNodeWithTag("new_sale_screen").assertIsDisplayed()
         composeTestRule.onNodeWithTag("review_invoice_button").assertIsDisplayed()
 
+        val collapse = composeTestRule.onNodeWithTag("toggle_basket_drawer_button")
+        collapse.performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("open_sale_options_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true).assertIsDisplayed()
+        collapse.performClick()
+        composeTestRule.onNodeWithTag("clear_basket_button").assertDoesNotExist()
+
         // Switch back to Light theme and proceed to Invoice Review
         viewModel.toggleTheme()
         composeTestRule.waitForIdle()
@@ -264,6 +281,71 @@ class NewSaleScreenDesignTest {
             basket = listOf(BasketItem(weightedProduct, BigDecimal("0.75"))),
             language = language
         )
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h470dp-mdpi")
+    fun smallPhoneKeepsCatalogUsableWithFeedback() = checkShortCatalog(1f)
+
+    @Test
+    @Config(qualifiers = "w640dp-h320dp-land-xhdpi")
+    fun largeTypeLandscapeKeepsCatalogUsableWithFeedback() = checkShortCatalog(2f)
+
+    @Test
+    @Config(qualifiers = "w320dp-h470dp-mdpi")
+    fun largeTypeSmallPhoneKeepsCatalogUsableWithFeedback() = checkShortCatalog(2f)
+
+    private fun checkShortCatalog(scale: Float) {
+        val language = MutableStateFlow(AppLanguage.AR)
+        val bottomInset = MutableStateFlow(0.dp)
+        var additions = 0
+        lateinit var focus: androidx.compose.ui.focus.FocusManager
+        composeTestRule.setContent {
+            focus = androidx.compose.ui.platform.LocalFocusManager.current
+            val lang by language.collectAsState()
+            val inset by bottomInset.collectAsState()
+            val state = fractionalBasketUiState(lang).copy(
+                lastScannedBannerAr = "تمت إضافة جبنة بلدية إلى السلة",
+                lastScannedBannerEn = "Local Cheese added to the basket"
+            )
+            SmallTraderTheme(isRtl = lang.isRtl) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    Box(Modifier.padding(bottom = inset)) {
+                        NewSaleScreen(
+                            state = state, onSearchQueryChange = {}, onSelectCategory = {},
+                            onAddProduct = { additions++ }, onDecrementProduct = {}, onRemoveProduct = {},
+                            onClearBasket = {}, onOpenScanner = {}, onOpenCustomItem = {}, onProceedToInvoiceReview = {}
+                        )
+                    }
+                }
+            }
+        }
+        fun checkDock() {
+            val button = composeTestRule.onNodeWithTag("review_invoice_button")
+                .assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
+            assertEquals(button.getUnclippedBoundsInRoot(), button.getBoundsInRoot())
+            composeTestRule.onNodeWithTag("product_catalog_list").assertIsDisplayed()
+        }
+        for (lang in listOf(AppLanguage.AR, AppLanguage.EN)) {
+            composeTestRule.runOnIdle { language.value = lang }
+            checkDock()
+            composeTestRule.onNodeWithTag("sale_feedback_banner").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("product_catalog_list").assertIsDisplayed().assertHeightIsAtLeast(80.dp)
+            composeTestRule.onNodeWithTag("inc_product_p_weighted_cheese").performScrollTo()
+                .assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+            val search = composeTestRule.onNodeWithTag("product_search_input")
+            search.performScrollTo().assertIsDisplayed().performClick().assertIsFocused()
+            checkDock()
+            composeTestRule.runOnIdle { bottomInset.value = 48.dp }
+            search.assertIsFocused().assertIsDisplayed()
+            checkDock()
+            composeTestRule.runOnIdle {
+                bottomInset.value = 0.dp
+                focus.clearFocus()
+            }
+            checkDock()
+        }
+        composeTestRule.runOnIdle { assertEquals(2, additions) }
     }
 
     private fun assertCollapsedDockShows075NotZero(stateHolder: MutableStateFlow<TraderUiState>) {

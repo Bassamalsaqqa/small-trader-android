@@ -52,7 +52,7 @@ import org.robolectric.annotation.Config
 /**
  * Targeted UI & Financial Safety Test Suite for Stage 3 Checkout:
  * 1. Exact Cash Tender Prefill: Fills tender amount, but NEVER posts sale or alters cash drawer.
- * 2. Credit Mode Customer Bounds: Credit button is disabled without a named customer and blocked over limit.
+ * 2. Credit Mode Customer Bounds: Credit button is disabled without a named customer and enabled above a saved alert.
  * 3. Optional Sale Options Callback: Verifies onOpenSaleOptions is exposed and reachable from NewSaleScreen.
  * 4. Quotation Preview: Verifies non-posting commercial quotation dialog is accessible with copy affordance.
  * 5. Double-Submit Guards: Buttons are disabled while submission is in progress.
@@ -137,7 +137,7 @@ class MerchantCheckoutTest {
     }
 
     @Test
-    fun creditSale_requiresAssignedCustomer_andBlockedOverLimit() {
+    fun creditSale_requiresAssignedCustomer_andAllowsOverAlert() {
         val repo = OfflineDemoTraderRepository()
         val viewModel = TraderViewModel(repo)
         viewModel.addCustomQuickItem("طلبية بضاعة", "750.00")
@@ -178,7 +178,7 @@ class MerchantCheckoutTest {
 
         assertTrue(viewModel.uiState.value.wouldCreditExceedCustomerLimit)
         composeTestRule.onNodeWithTag("payment_credit_limit_warning").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("complete_credit_sale_button").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("complete_credit_sale_button").assertIsEnabled()
 
         // 3. Assign Abu Tareq (debt limit 1500.00, balance 245.00 -> 245 + 750 = 995 <= 1500)
         val abuTareq = viewModel.uiState.value.customers.first { it.id == "cust_01" }

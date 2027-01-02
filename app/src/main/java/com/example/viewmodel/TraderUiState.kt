@@ -482,9 +482,15 @@ data class TraderUiState(
             selectedCategory
         }
 
+    // Resolve the selling unit, price and stock together for the row, tap and verified scan.
+    internal fun catalogProductForAddition(product: Product): Product =
+        products.firstOrNull { it.id == product.id }
+            ?: productSearchResults?.firstOrNull { it.id == product.id }
+            ?: product
+
     internal fun catalogDecrementTarget(productId: String): BasketItem? {
         val product = effectiveProductSearchSource(searchQuery).singleOrNull { it.id == productId } ?: return null
-        return basket.singleCatalogLine(product)
+        return basket.singleCatalogLine(catalogProductForAddition(product))
     }
 
     private fun effectiveProductSearchSource(currentQuery: String): List<Product> {
@@ -767,9 +773,6 @@ data class TraderUiState(
 
     val isCustomerBalanceKnown: Boolean
         get() = selectedCustomer?.let { it.balanceExact != null && !it.balanceIls.isNaN() } ?: false
-
-    val isCreditSaleBlockedByUnknownBalance: Boolean
-        get() = selectedCustomer?.let { it.creditLimitExact != null && !isCustomerBalanceKnown } ?: false
 
     val projectedCustomerBalanceIfCreditExact: BigDecimal?
         get() = if (!isCustomerBalanceKnown) null else selectedCustomer?.let { customer ->
@@ -1264,11 +1267,16 @@ internal fun isValidPositiveLineQuantity(normalizedQty: BigDecimal, isPackagedUn
         (!isPackagedUnit || normalizedQty.scale() <= 0)
 
 internal fun formatQuantityWithUnit(quantity: BigDecimal, product: Product, lang: AppLanguage): String {
-    val unitLabel = product.unit(lang).trim()
-    return if (unitLabel.isEmpty()) {
-        WesternFormatters.formatQuantity(quantity)
-    } else {
-        "${WesternFormatters.formatQuantity(quantity)} $unitLabel"
+    return quantityWithUnitLabel(quantity, product.unit(lang))
+}
+
+internal fun quantityWithUnitLabel(quantity: BigDecimal, unit: String): String {
+    val amount = WesternFormatters.formatQuantity(quantity)
+    val label = unit.trim()
+    return when {
+        label.isEmpty() -> amount
+        label.any(Char::isDigit) -> "$amount × $label"
+        else -> "$amount $label"
     }
 }
 

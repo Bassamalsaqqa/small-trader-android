@@ -2,7 +2,8 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,15 +14,17 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,8 +32,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -55,6 +67,18 @@ import java.math.BigDecimal
  */
 
 object StitchBidiUtils {
+    // Existing isolated amounts, document references, ISO dates/times and hyphenated phone numbers.
+    private val displayToken = Regex(
+        """([+-]?)\u2066([^\u2066\u2069\n]+)\u2069|#[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*|\+?[0-9]+(?:-[0-9]+)+(?: [0-9]{2}:[0-9]{2})?"""
+    )
+
+    /** Layout only. Never feed these characters back to an editor or a shared document. */
+    internal fun displayTokens(value: String): String = displayToken.replace(value) { match ->
+        val isolated = match.groups[2]?.value
+        val token = if (isolated == null) match.value else match.groupValues[1] + isolated.replace(' ', '\u00A0')
+        "\u2066$token\u2069"
+    }
+
     /**
      * Formats an alphanumeric invoice code safely without leading `#` which flips in RTL.
      * Example: "فاتورة INV-1042" instead of "#INV-1042"
@@ -116,16 +140,69 @@ object StitchBidiUtils {
     }
 }
 
-/** Leave room for results when the keyboard is open or text is enlarged. */
+/** Keep the logical text identical to the reviewed copy. Only the drawn layout needs directional marks. */
 @Composable
-internal fun ListControls(content: @Composable () -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        Surface(Modifier.fillMaxWidth().heightIn(max = maxHeight * 0.6f)) {
+internal fun DocumentPreviewText(document: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val display = remember(document) { StitchBidiUtils.displayTokens(document) }
+    Text(display, modifier.semantics { text = AnnotatedString(document) }, style = style)
+}
+
+/** Scroll with the results, including when the keyboard resizes the list. */
+internal fun LazyListScope.ListControls(compact: Boolean = false, content: @Composable () -> Unit) {
+    item {
+        Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
             Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                Modifier.padding(horizontal = 8.dp, vertical = if (compact) 6.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)
             ) { content() }
         }
+    }
+}
+
+@Composable
+internal fun ListHeader(title: @Composable () -> Unit, action: @Composable (Alignment.Horizontal) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < 300.dp * LocalDensity.current.fontScale) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                title()
+                action(Alignment.Start)
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { title() }
+                action(Alignment.End)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun compactDirectory(): Boolean {
+    val screen = androidx.compose.ui.platform.LocalConfiguration.current
+    return screen.screenHeightDp < 600 || screen.screenWidthDp < 360 || LocalDensity.current.fontScale >= 1.5f
+}
+
+/** Show the available swipe directions in the gutters, clear of the scrollable content. */
+@Composable
+internal fun Modifier.filterScrollHints(
+    state: ScrollableState,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    gutter: Dp = 18.dp
+): Modifier {
+    return padding(horizontal = gutter).drawWithContent {
+        drawContent()
+        fun hint(right: Boolean) {
+            val edge = if (right) size.width else 0f
+            val unit = if (right) 1.dp.toPx() else -1.dp.toPx()
+            val tip = Offset(edge + (gutter.value - 3) * unit, center.y)
+            for (dy in listOf(-5, 5)) {
+                drawLine(tint, Offset(edge + (gutter.value - 9) * unit, center.y + dy.dp.toPx()), tip, 2.dp.toPx())
+            }
+        }
+        val rtl = layoutDirection == LayoutDirection.Rtl
+        if (state.canScrollBackward) hint(rtl)
+        if (state.canScrollForward) hint(!rtl)
     }
 }
 
@@ -162,6 +239,7 @@ enum class StitchBadgeTone {
     SUCCESS,
     WARNING,
     DANGER,
+    UNPAID,
     NEUTRAL,
     PRIMARY
 }
@@ -175,14 +253,15 @@ fun StitchBadge(
     text: String,
     modifier: Modifier = Modifier,
     tone: StitchBadgeTone = StitchBadgeTone.NEUTRAL,
-    shape: Shape = RoundedCornerShape(8.dp)
+    shape: Shape = RoundedCornerShape(10.dp)
 ) {
     val financial = TraderTheme.financial
 
     val (bgColor, textColor) = when (tone) {
         StitchBadgeTone.SUCCESS -> financial.incomeContainer to financial.income
         StitchBadgeTone.WARNING -> financial.warningContainer to financial.warning
-        StitchBadgeTone.DANGER -> financial.debitContainer to financial.debit
+        StitchBadgeTone.DANGER -> TraderTheme.palette.error to TraderTheme.palette.onError
+        StitchBadgeTone.UNPAID -> financial.debitContainer to financial.debit
         StitchBadgeTone.PRIMARY -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.primary
         StitchBadgeTone.NEUTRAL -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -209,7 +288,7 @@ fun StitchBadge(
 fun StitchCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
-    shape: Shape = RoundedCornerShape(12.dp),
+    shape: Shape = RoundedCornerShape(16.dp),
     border: BorderStroke? = null,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
@@ -261,16 +340,14 @@ fun StitchPrimaryButton(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = minHeight),
+        modifier = modifier.heightIn(min = minHeight),
         enabled = enabled,
         shape = shape,
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
-            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            disabledContainerColor = TraderTheme.palette.disabled,
+            disabledContentColor = TraderTheme.palette.onDisabled
         ),
         contentPadding = contentPadding,
         content = content
@@ -290,20 +367,63 @@ fun StitchTonalButton(
     contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     content: @Composable RowScope.() -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier
-            .heightIn(min = minHeight),
-        enabled = enabled,
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        contentColor = MaterialTheme.colorScheme.onSurface
-    ) {
-        Row(
-            modifier = Modifier.padding(contentPadding),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-            content = content
-        )
-    }
+    FilledTonalButton(
+        onClick = onClick, modifier = modifier.heightIn(min = minHeight),
+        enabled = enabled, shape = shape, contentPadding = contentPadding,
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = TraderTheme.palette.selection,
+            contentColor = TraderTheme.palette.onSelection,
+            disabledContainerColor = TraderTheme.palette.disabled,
+            disabledContentColor = TraderTheme.palette.onDisabled
+        ),
+        content = content
+    )
+}
+
+@Composable
+internal fun TraderFilter(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    leadingIcon: @Composable (() -> Unit)? = null,
+    shape: Shape = MaterialTheme.shapes.small,
+    colors: SelectableChipColors = FilterChipDefaults.filterChipColors(
+        containerColor = TraderTheme.palette.tray,
+        labelColor = TraderTheme.palette.secondary,
+        iconColor = TraderTheme.palette.secondary,
+        selectedContainerColor = TraderTheme.palette.selection,
+        selectedLabelColor = TraderTheme.palette.onSelection,
+        selectedLeadingIconColor = TraderTheme.palette.onSelection
+    )
+) {
+    val indicator = TraderTheme.palette.onSelection
+    FilterChip(
+        selected = selected, onClick = onClick, enabled = enabled, leadingIcon = leadingIcon,
+        // Reserve room in both states. Selection must not move the label or displace a caller's icon.
+        // Leave room below Arabic descenders and dots at large font scales.
+        label = { Box(Modifier.padding(top = 8.dp, bottom = 12.dp)) { label() } },
+        modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).drawWithContent {
+            drawContent()
+            if (selected) {
+                val y = size.height - 5.dp.toPx()
+                val half = 10.dp.toPx()
+                drawLine(indicator, Offset(center.x - half, y), Offset(center.x + half, y),
+                    strokeWidth = 4.dp.toPx(), cap = StrokeCap.Round)
+            }
+        },
+        shape = shape, colors = colors, border = null
+    )
+}
+
+/** Wrap whole labels, amounts and badges instead of squeezing the last item into a sliver. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun DetailLine(content: @Composable () -> Unit) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) { content() }
 }

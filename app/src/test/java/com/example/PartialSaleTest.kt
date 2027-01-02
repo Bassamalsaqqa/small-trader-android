@@ -40,7 +40,7 @@ class PartialSaleTest {
     private val posted = mutableListOf<InvoiceRecord>()
     private val customer = Customer(
         id = "01JCV8X9M2NQW3TYZ4R5S67891", nameAr = "ليلى", nameEn = "Layla",
-        balanceExact = BigDecimal("10.25"), creditLimitExact = BigDecimal("70.00"), isDetailLoaded = true
+        balanceExact = BigDecimal("10.25"), creditLimitExact = BigDecimal("69.99"), isDetailLoaded = true
     )
 
     private val paid = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate")
@@ -55,7 +55,8 @@ class PartialSaleTest {
         language: AppLanguage = AppLanguage.EN,
         grants: Set<String>? = paid + "customers.view",
         price: String = "100.00",
-        secondLine: Boolean = false
+        secondLine: Boolean = false,
+        party: Customer = customer
     ): TraderViewModel {
         val demo = OfflineDemoTraderRepository()
         val item = com.example.data.SampleCatalog.initialProducts.first().copy(
@@ -81,7 +82,7 @@ class PartialSaleTest {
             addProductToBasket(item, 1)
             if (secondLine) addProductToBasket(item.copy(id = "01JCV8X9M2NQW3TYZ4R5S67895"), 1)
             assertEquals(0, uiState.value.basketNetTotalExact.compareTo(BigDecimal(price) * (if (secondLine) 2 else 1).toBigDecimal()))
-            assignCustomerToSale(if (secondLine) customer.copy(creditLimitExact = null) else customer)
+            assignCustomerToSale(if (secondLine) party.copy(creditLimitExact = null) else party)
             updateCashInputText("40.25")
         }
     }
@@ -255,8 +256,11 @@ class PartialSaleTest {
         assertTrue(posted.isEmpty())
     }
 
-    @Test fun missingReceiptGrantAllowsOnlyExplicitUnpaidSale() {
-        val vm = checkout(grants = setOf("sales.invoice.create", "sales.invoice.post", "customers.view"), price = "50")
+    @Test fun missingReceiptGrantAllowsOnlyExplicitUnpaidSale() = fullCredit(AppLanguage.EN)
+    @Test fun arabicFullCredit() = fullCredit(AppLanguage.AR)
+
+    private fun fullCredit(language: AppLanguage) {
+        val vm = checkout(language, grants = setOf("sales.invoice.create", "sales.invoice.post", "customers.view"))
         vm.navigateTo(TraderScreen.CASH_PAYMENT)
         assertEquals(TraderScreen.CASH_PAYMENT, vm.uiState.value.currentScreen)
         assertEquals("", vm.uiState.value.cashInputText)
@@ -264,7 +268,7 @@ class PartialSaleTest {
         assertTrue(posted.isEmpty())
         vm.dismissCheckoutError()
         compose.setContent {
-            SmallTraderTheme(isRtl = false) {
+            SmallTraderTheme(isRtl = language.isRtl) {
                 CashPaymentScreen(vm.uiState.value, onSetExactAmount = {}, onSelectDenomination = {},
                     onCompleteSale = {}, onCompleteCreditSale = { vm.completeCashSale(true) })
             }
@@ -272,10 +276,11 @@ class PartialSaleTest {
         compose.onNodeWithTag("cash_tender_input").assertDoesNotExist()
         compose.onNodeWithTag("cash_exact_button").assertDoesNotExist()
         compose.onNodeWithTag("payment_mode_credit_tab").performScrollTo().performClick()
+        compose.onNodeWithTag("payment_credit_limit_warning").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("complete_credit_sale_button").performClick()
         compose.runOnIdle {
             assertEquals(0, posted.single().cashReceivedExact.signum())
-            assertEquals(0, posted.single().remainingDebitExact.compareTo(BigDecimal("50")))
+            assertEquals(0, posted.single().remainingDebitExact.compareTo(BigDecimal("100")))
         }
     }
 
@@ -423,7 +428,32 @@ class PartialSaleTest {
         assertEquals(before.currentSaleClientEventId, vm.uiState.value.currentSaleClientEventId)
     }
 
-    @Test fun onlyConfirmedRemainderUsesCreditCapacityAndRetainsEvent() {
+    @Test fun unknownBalanceAndUnsetAlertAllowConfirmedCreditWithoutInventingAmounts() {
+        for (party in listOf(customer.copy(balanceExact = null), customer.copy(creditLimitExact = null))) {
+            val vm = checkout(party = party)
+            val state = vm.uiState.value
+            assertFalse(state.wouldCreditExceedCustomerLimit)
+            assertEquals(party.balanceExact == null, state.projectedCustomerBalanceIfCreditExact == null)
+            vm.completeCashSale(asCreditDebt = true)
+            val sale = posted.single { it.clientEventId == state.currentSaleClientEventId }
+            assertEquals(0, sale.cashReceivedExact.signum())
+            assertEquals(0, sale.remainingDebitExact.compareTo(BigDecimal("100")))
+        }
+    }
+
+    @Test fun confirmedFullCreditMayCrossAlertOnce() {
+        val vm = checkout()
+        vm.updateCashInputText("")
+        val initial = vm.uiState.value
+        assertTrue(initial.wouldCreditExceedCustomerLimit)
+        repeat(2) { vm.completeCashSale(asCreditDebt = true) }
+        val sale = posted.single()
+        assertEquals(initial.currentSaleClientEventId, sale.clientEventId)
+        assertEquals(0, sale.cashReceivedExact.signum())
+        assertEquals(0, sale.remainingDebitExact.compareTo(BigDecimal("100")))
+    }
+
+    @Test fun confirmedRemainderMayCrossAlertAndRetainsEvent() {
         val vm = checkout()
         val initial = vm.uiState.value
         assertTrue(initial.wouldCreditExceedCustomerLimit)
@@ -446,12 +476,15 @@ class PartialSaleTest {
         val vm = checkout()
         val state = vm.uiState.value
         val review = requireNotNull(state.partialSaleReview())
-        for (text in listOf("", "0", "40.24", "40.251", "100", "101")) {
+        for (party in listOf(customer.copy(balanceExact = null), customer.copy(creditLimitExact = null), customer.copy(creditLimitExact = BigDecimal.ZERO))) {
+            requireNotNull(state.copy(customers = listOf(party)).partialSaleReview())
+        }
+        for (text in listOf("", "0", "40.251", "100", "101")) {
             assertNull(text, state.copy(cashInputText = text).partialSaleReview())
         }
         assertNull(state.copy(selectedCustomerId = null).partialSaleReview())
         assertNull(state.copy(currentSession = state.currentSession.copy(isDemoSession = true)).partialSaleReview())
-        for (invalid in listOf(customer.copy(isWalkIn = true), customer.copy(balanceExact = null),
+        for (invalid in listOf(customer.copy(isWalkIn = true),
             customer.copy(isDetailLoaded = false), customer.copy(id = "local"))) {
             assertNull(state.copy(customers = listOf(invalid), selectedCustomerId = invalid.id).partialSaleReview())
         }
@@ -479,15 +512,16 @@ class PartialSaleTest {
                     onCompleteSale = { vm.completeCashSale() }, onCompletePartialSale = vm::completePartialSale)
             }
         }
-        compose.onNodeWithTag("complete_sale_button").assertIsNotEnabled()
+        compose.onNodeWithTag("complete_sale_button").assertDoesNotExist()
+        compose.onNodeWithText(language.tr("سيتجاوز الدين مبلغ التنبيه", "Above debt alert"), substring = true).assertIsDisplayed()
         val review = compose.onNodeWithTag("review_partial_payment")
-        review.performScrollTo().performClick()
+        review.assertIsDisplayed().performClick()
         compose.onNodeWithText(customer.name(language)).assertIsDisplayed()
         compose.onNodeWithText(language.tr("المقبوض نقداً", "Cash received:"), substring = true).assertIsDisplayed()
         compose.onNodeWithText(language.tr("المتبقي على حساب الزبون", "Balance due on account"), substring = true).assertIsDisplayed()
         compose.onNodeWithText(language.tr("إلغاء", "Cancel")).performClick()
         compose.runOnIdle { assertTrue(posted.isEmpty()) }
-        review.performScrollTo().performClick()
+        review.assertIsDisplayed().performClick()
         compose.onNodeWithTag("confirm_partial_payment").performClick()
         compose.runOnIdle { assertEquals(1, posted.size) }
     }

@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import com.example.ui.components.DetailLine
+import com.example.ui.components.TraderDialog
+import com.example.ui.components.TraderFilter
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.TraderField
 import java.math.BigDecimal
 import com.example.viewmodel.MissingProductEditStatus
 import com.example.viewmodel.ReadStatus
@@ -12,6 +18,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import com.example.ui.components.filterScrollHints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +33,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -46,16 +60,12 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -86,15 +96,27 @@ import com.example.model.Product
 import com.example.model.ProductCategory
 import com.example.model.StockMovement
 import com.example.model.WesternFormatters
-import com.example.ui.components.SelectAllNumericOutlinedTextField
+import com.example.ui.components.SelectAllNumericField
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
 import com.example.ui.components.ListControls
+import com.example.ui.components.ListHeader
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
+import com.example.viewmodel.quantityWithUnitLabel
 import java.math.RoundingMode
+
+// Keep the price and unit together when a fallback label runs in the opposite direction.
+@Composable
+private fun Product.priceLine(caption: String, price: String, lang: AppLanguage, separator: String = " — "): String {
+    val unit = unit(lang)
+    val wrapped = android.text.BidiFormatter.getInstance(lang.isRtl).unicodeWrap(unit)
+    val divider = if (wrapped == unit) separator else "\n"
+    val unitSeparator = if (LocalDensity.current.fontScale > 1.3f) " /\n" else " / "
+    return StitchBidiUtils.displayTokens("$caption$divider$price$unitSeparator$wrapped")
+}
 
 private enum class CatalogStockFilter {
     ALL,
@@ -118,7 +140,8 @@ fun ProductsCatalogScreen(
     onLowStockConsumed: () -> Unit = {},
     onSaveProduct: ((productId: String?, nameAr: String, category: ProductCategory, unitAr: String, barcode: String, priceIls: BigDecimal, costIls: BigDecimal?, minStockThreshold: Int, initialStock: Int, warehouseAr: String, lotBatchCode: String, expiryDate: String?, isWeightedDisplayOnly: Boolean) -> Unit)? = null,
     onRetryRefresh: (() -> Unit)? = null,
-    onCreateLive: (() -> Unit)? = null
+    onCreateLive: (() -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState()
 ) {
     val createDraft = rememberSaveableStateHolder()
     val readStatus = state.readStatusFor(TraderScreen.PRODUCTS_CATALOG)
@@ -183,24 +206,49 @@ fun ProductsCatalogScreen(
     }
     val isDebouncingOrSearching = state.isDebouncingOrSearchingProducts
 
-    Column(
+    val compactCatalog = com.example.ui.components.compactDirectory()
+    var toolsOpen by rememberSaveable { mutableStateOf(false) }
+    val showTools = !compactCatalog || toolsOpen
+    LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .testTag("products_catalog_screen")
+            .testTag("products_catalog_screen"),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        ListControls {
+        ListControls(compact = compactCatalog) {
             // Title, Live Pulse & Quick Add Action Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            val addProduct: @Composable (Modifier) -> Unit = { buttonModifier ->
+                if (canEditProducts && (if (isDemo) onSaveProduct != null else onCreateLive != null)) {
+                    StitchPrimaryButton(
+                        onClick = ::create,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = if (compactCatalog) 6.dp else 16.dp, vertical = 10.dp),
+                        modifier = buttonModifier.heightIn(min = 48.dp).testTag("add_product_button")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(lang.tr("إضافة صنف", "Add Product"), style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                    }
+                }
+            }
+            if (compactCatalog) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { toolsOpen = !toolsOpen },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("catalog_tools")) {
+                        Text(if (toolsOpen) lang.tr("إخفاء الأدوات", "Hide tools") else lang.tr("أدوات المخزون", "Stock tools"))
+                    }
+                    addProduct(Modifier.weight(1f))
+                }
+            }
+            if (showTools || (hasMoreCatalog && state.searchQuery.isBlank())) ListHeader(title = {
                 Column(
-                    modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text(
+                    if (!compactCatalog) Text(
                         text = lang.tr("إدارة المخزون والمنتجات", "Inventory & Products"),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
@@ -250,33 +298,94 @@ fun ProductsCatalogScreen(
                         }
                     }
                 }
+            }) {
+                if (!compactCatalog) addProduct(Modifier)
+            }
 
-                if (canEditProducts && (if (isDemo) onSaveProduct != null else onCreateLive != null)) {
-                    Button(
-                        onClick = ::create,
+            val tools: @Composable () -> Unit = {
+                // Secondary Utility: Warehouses, Transfer & Expiry Preview
+                StitchTonalButton(
+                    onClick = { isStockTransferPreviewOpen = true },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .testTag("open_stock_transfer_preview_button")
+                ) {
+                    Icon(Icons.Default.Inventory2, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = lang.tr("المستودعات والجرد والصلاحية", "Warehouses, Counts & Expiry"),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+
+                // Inward Goods / Purchases Banner (Strictly guarded for Supplier Managers)
+                if (state.currentSession.canManageSuppliers()) {
+                    val pendingReceiptBillsCount = remember(state.purchaseBills) {
+                        state.purchaseBills.count(PurchasesFilter.AWAITING_RECEIPT::matches)
+                    }
+                    Surface(
+                        onClick = onOpenPurchases,
                         shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("add_product_button")
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("open_purchases_banner")
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = lang.tr("إضافة صنف", "Add Product"),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                        )
+                        Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            ListHeader(title = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Inventory2,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = lang.tr("فواتير المشتريات والتوريد", "Purchases & Inward Goods"),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = lang.tr("سجل فواتير الموردين ومتابعة استلام البضائع", "Supplier bills & goods receipt"),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }) {
+                                if (state.hasCompletePurchaseHistory && pendingReceiptBillsCount > 0) {
+                                    StitchBadge(
+                                        text = lang.tr(
+                                            "${WesternFormatters.formatInt(pendingReceiptBillsCount)} بانتظار الاستلام",
+                                            "$pendingReceiptBillsCount awaiting receipt"
+                                        ),
+                                        tone = StitchBadgeTone.WARNING
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
+            if (compactCatalog && toolsOpen) tools()
             // Integrated Search Field
-            OutlinedTextField(
+            TraderField(
                 value = state.searchQuery,
                 onValueChange = onSearchChange,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("catalog_search_input"),
                 singleLine = true,
+                label = { Text(lang.tr("بحث الأصناف", "Find a product")) },
                 placeholder = {
                     Text(
                         text = lang.tr(
@@ -292,7 +401,7 @@ fun ProductsCatalogScreen(
                     Icon(
                         imageVector = Icons.Default.Search,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = androidx.compose.material3.LocalContentColor.current
                     )
                 },
                 trailingIcon = {
@@ -305,7 +414,7 @@ fun ProductsCatalogScreen(
                                         .size(20.dp)
                                         .testTag("product_search_progress"),
                                     strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = androidx.compose.material3.LocalContentColor.current
                                 )
                             }
                             if (state.searchQuery.isNotEmpty()) {
@@ -324,85 +433,107 @@ fun ProductsCatalogScreen(
                         }
                     }
                 },
-                shape = RoundedCornerShape(10.dp)
+
             )
 
-            // Secondary Utility: Warehouses, Transfer & Expiry Preview
-            OutlinedButton(
-                onClick = { isStockTransferPreviewOpen = true },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .testTag("open_stock_transfer_preview_button")
-            ) {
-                Icon(Icons.Default.Inventory2, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = lang.tr("المستودعات والجرد والصلاحية", "Warehouses, Counts & Expiry"),
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            // Category Browsing Filter Chips (hide unmapped categories in production when none can match)
+            if (state.currentSession.isDemoSession || visibleCategories.size > 1) {
+                val categoryScroll = androidx.compose.foundation.lazy.rememberLazyListState()
+                LazyRow(
+                    state = categoryScroll,
+                    modifier = Modifier.fillMaxWidth().filterScrollHints(categoryScroll),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(visibleCategories, key = { it.name }) { cat ->
+                        TraderFilter(
+                            selected = effectiveSelectedCategory == cat,
+                            onClick = { onCategorySelect(cat) },
+                            label = { Text(cat.label(lang)) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("catalog_category_${cat.name}")
+                        )
+                    }
+                }
             }
 
-            // Inward Goods / Purchases Banner (Strictly guarded for Supplier Managers)
-            if (state.currentSession.canManageSuppliers()) {
-                val pendingReceiptBillsCount = remember(state.purchaseBills) {
-                    state.purchaseBills.count(PurchasesFilter.AWAITING_RECEIPT::matches)
-                }
-                Surface(
-                    onClick = onOpenPurchases,
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp)
-                        .testTag("open_purchases_banner")
+            // Inventory Availability Filter Chips
+            if (!state.isScopeInvalidated) {
+                val stockScroll = androidx.compose.foundation.lazy.rememberLazyListState()
+                LazyRow(
+                    state = stockScroll,
+                    modifier = Modifier.fillMaxWidth().filterScrollHints(stockScroll),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Inventory2,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
+                    item {
+                        TraderFilter(
+                            selected = stockFilter == CatalogStockFilter.ALL,
+                            onClick = { stockFilter = CatalogStockFilter.ALL },
+                            label = {
+                                val allCountStr = if (hasMoreCatalog) "${WesternFormatters.formatInt(activeProducts.size)}+" else WesternFormatters.formatInt(activeProducts.size)
+                                Text(
+                                    lang.tr(
+                                        "كل الأصناف ($allCountStr)",
+                                        "All ($allCountStr)"
+                                    )
+                                )
+                            },
+                            modifier = Modifier.testTag("catalog_stock_filter_ALL")
+                        )
+                    }
+                    if (isDemo) {
+                        item {
+                            TraderFilter(
+                                selected = stockFilter == CatalogStockFilter.LOW_OR_OUT,
+                                onClick = { stockFilter = CatalogStockFilter.LOW_OR_OUT },
+                                label = {
+                                    Text(
+                                        lang.tr(
+                                            "نواقص (${WesternFormatters.formatInt(lowOrOutCount)})",
+                                            "Needs Restock (${WesternFormatters.formatInt(lowOrOutCount)})"
+                                        )
+                                    )
+                                },
+                                modifier = Modifier.testTag("catalog_stock_filter_LOW")
                             )
-                            Column {
-                                Text(
-                                    text = lang.tr("فواتير المشتريات والتوريد", "Purchases & Inward Goods"),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = lang.tr("سجل فواتير الموردين ومتابعة استلام البضائع", "Supplier bills & goods receipt"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
                         }
-                        if (state.hasCompletePurchaseHistory && pendingReceiptBillsCount > 0) {
-                            StitchBadge(
-                                text = lang.tr(
-                                    "${WesternFormatters.formatInt(pendingReceiptBillsCount)} بانتظار الاستلام",
-                                    "$pendingReceiptBillsCount awaiting receipt"
-                                ),
-                                tone = StitchBadgeTone.WARNING
+                    }
+                    if (outOfStockCount > 0 || stockFilter == CatalogStockFilter.OUT_OF_STOCK) {
+                        item {
+                            TraderFilter(
+                                selected = stockFilter == CatalogStockFilter.OUT_OF_STOCK,
+                                onClick = { stockFilter = CatalogStockFilter.OUT_OF_STOCK },
+                                label = {
+                                    Text(
+                                        lang.tr(
+                                            "نفد المخزون (${WesternFormatters.formatInt(outOfStockCount)})",
+                                            "Out of Stock (${WesternFormatters.formatInt(outOfStockCount)})"
+                                        )
+                                    )
+                                },
+                                modifier = Modifier.testTag("catalog_stock_filter_OUT")
+                            )
+                        }
+                    }
+                    if (nonStockCount > 0) {
+                        item {
+                            TraderFilter(
+                                selected = stockFilter == CatalogStockFilter.NON_STOCK,
+                                onClick = { stockFilter = CatalogStockFilter.NON_STOCK },
+                                label = {
+                                    Text(
+                                        lang.tr(
+                                            "بدون جرد (${WesternFormatters.formatInt(nonStockCount)})",
+                                            "Non-Stock (${WesternFormatters.formatInt(nonStockCount)})"
+                                        )
+                                    )
+                                },
+                                modifier = Modifier.testTag("catalog_stock_filter_NON_STOCK")
                             )
                         }
                     }
                 }
             }
+
+            if (!compactCatalog) tools()
 
             if (hasMoreCatalog && state.searchQuery.isBlank()) {
                 Surface(
@@ -435,224 +566,123 @@ fun ProductsCatalogScreen(
                     }
                 }
             }
-
-            // Category Browsing Filter Chips (hide unmapped categories in production when none can match)
-            if (state.currentSession.isDemoSession || visibleCategories.size > 1) {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(visibleCategories, key = { it.name }) { cat ->
-                        FilterChip(
-                            selected = effectiveSelectedCategory == cat,
-                            onClick = { onCategorySelect(cat) },
-                            label = { Text(cat.label(lang)) },
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("catalog_category_${cat.name}")
-                        )
-                    }
-                }
-            }
-
-            // Inventory Availability Filter Chips
-            if (!state.isScopeInvalidated) {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    item {
-                        FilterChip(
-                            selected = stockFilter == CatalogStockFilter.ALL,
-                            onClick = { stockFilter = CatalogStockFilter.ALL },
-                            label = {
-                                val allCountStr = if (hasMoreCatalog) "${WesternFormatters.formatInt(activeProducts.size)}+" else WesternFormatters.formatInt(activeProducts.size)
-                                Text(
-                                    lang.tr(
-                                        "كل الأصناف ($allCountStr)",
-                                        "All ($allCountStr)"
-                                    )
-                                )
-                            },
-                            modifier = Modifier.testTag("catalog_stock_filter_ALL")
-                        )
-                    }
-                    if (isDemo) {
-                        item {
-                            FilterChip(
-                                selected = stockFilter == CatalogStockFilter.LOW_OR_OUT,
-                                onClick = { stockFilter = CatalogStockFilter.LOW_OR_OUT },
-                                label = {
-                                    Text(
-                                        lang.tr(
-                                            "نواقص (${WesternFormatters.formatInt(lowOrOutCount)})",
-                                            "Needs Restock (${WesternFormatters.formatInt(lowOrOutCount)})"
-                                        )
-                                    )
-                                },
-                                modifier = Modifier.testTag("catalog_stock_filter_LOW")
-                            )
-                        }
-                    }
-                    if (outOfStockCount > 0 || stockFilter == CatalogStockFilter.OUT_OF_STOCK) {
-                        item {
-                            FilterChip(
-                                selected = stockFilter == CatalogStockFilter.OUT_OF_STOCK,
-                                onClick = { stockFilter = CatalogStockFilter.OUT_OF_STOCK },
-                                label = {
-                                    Text(
-                                        lang.tr(
-                                            "نفد المخزون (${WesternFormatters.formatInt(outOfStockCount)})",
-                                            "Out of Stock (${WesternFormatters.formatInt(outOfStockCount)})"
-                                        )
-                                    )
-                                },
-                                modifier = Modifier.testTag("catalog_stock_filter_OUT")
-                            )
-                        }
-                    }
-                    if (nonStockCount > 0) {
-                        item {
-                            FilterChip(
-                                selected = stockFilter == CatalogStockFilter.NON_STOCK,
-                                onClick = { stockFilter = CatalogStockFilter.NON_STOCK },
-                                label = {
-                                    Text(
-                                        lang.tr(
-                                            "بدون جرد (${WesternFormatters.formatInt(nonStockCount)})",
-                                            "Non-Stock (${WesternFormatters.formatInt(nonStockCount)})"
-                                        )
-                                    )
-                                },
-                                modifier = Modifier.testTag("catalog_stock_filter_NON_STOCK")
-                            )
-                        }
-                    }
-                }
-            }
         }
 
-        // Section Title & Items Count
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = lang.tr("قائمة الأصناف المعروضة", "Catalog Products"),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (!state.isScopeInvalidated) {
-                val categoryTotal = remember(
-                    state.isScopeInvalidated,
-                    state.searchQuery,
-                    stockFilter,
-                    state.products,
-                    effectiveSelectedCategory
-                ) {
-                    if (state.searchQuery.isBlank() && stockFilter == CatalogStockFilter.ALL) {
-                        state.categoryProductCount(effectiveSelectedCategory)
-                    } else {
-                        0
-                    }
-                }
-                Text(
-                    text = if (state.searchQuery.isBlank() && stockFilter == CatalogStockFilter.ALL) {
-                        val total = categoryTotal
-                        val totalSuffix = if (hasMoreCatalog) "+" else ""
-                        if (total > displayedProducts.size) lang.tr(
-                            "عرض ${WesternFormatters.formatInt(displayedProducts.size)} من أصل ${WesternFormatters.formatInt(total)}$totalSuffix",
-                            "Showing ${WesternFormatters.formatInt(displayedProducts.size)} of ${WesternFormatters.formatInt(total)}$totalSuffix"
-                        ) else lang.tr(
-                            "${WesternFormatters.formatInt(displayedProducts.size)}$totalSuffix صنف",
-                            "${WesternFormatters.formatInt(displayedProducts.size)}$totalSuffix items"
-                        )
-                    } else lang.tr(
-                        "${WesternFormatters.formatInt(displayedProducts.size)} صنف",
-                        "${WesternFormatters.formatInt(displayedProducts.size)} items"
-                    ),
-                    style = MaterialTheme.typography.labelSmall,
+        // A partial catalog needs an explicit count. On short screens the stock filter
+        // already shows the full count, so give that space to the first result or retry.
+        if (!compactCatalog || (hasMoreCatalog && state.searchQuery.isBlank())) item {
+            // Section Title & Items Count
+            ListHeader(title = {
+                if (!compactCatalog) Text(
+                    text = lang.tr("قائمة الأصناف المعروضة", "Catalog Products"),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }) {
+                if (!state.isScopeInvalidated) {
+                    val categoryTotal = remember(
+                        state.isScopeInvalidated,
+                        state.searchQuery,
+                        stockFilter,
+                        state.products,
+                        effectiveSelectedCategory
+                    ) {
+                        if (state.searchQuery.isBlank() && stockFilter == CatalogStockFilter.ALL) {
+                            state.categoryProductCount(effectiveSelectedCategory)
+                        } else {
+                            0
+                        }
+                    }
+                    Text(
+                        text = if (state.searchQuery.isBlank() && stockFilter == CatalogStockFilter.ALL) {
+                            val total = categoryTotal
+                            val totalSuffix = if (hasMoreCatalog) "+" else ""
+                            if (total > displayedProducts.size) lang.tr(
+                                "عرض ${WesternFormatters.formatInt(displayedProducts.size)} من أصل ${WesternFormatters.formatInt(total)}$totalSuffix",
+                                "Showing ${WesternFormatters.formatInt(displayedProducts.size)} of ${WesternFormatters.formatInt(total)}$totalSuffix"
+                            ) else lang.tr(
+                                "${WesternFormatters.formatInt(displayedProducts.size)}$totalSuffix صنف",
+                                "${WesternFormatters.formatInt(displayedProducts.size)}$totalSuffix items"
+                            )
+                        } else lang.tr(
+                            "${WesternFormatters.formatInt(displayedProducts.size)} صنف",
+                            "${WesternFormatters.formatInt(displayedProducts.size)} items"
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
-        }
 
-        HorizontalDivider(
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-        )
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+            )
+        }
 
         // Scannable Product Directory List (Lower area preserved as approved; keeps matching results during debounce)
         val guardState = state.catalogGuardState(hasDisplayedProducts = displayedProducts.isNotEmpty())
         if (guardState != null) {
-            CatalogGuardNotice(
-                guardState = guardState,
-                lang = lang,
-                searchQuery = state.searchQuery,
-                onRetrySearch = onSearchChange,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            )
+            item {
+                CatalogGuardNotice(
+                    guardState = guardState,
+                    lang = lang,
+                    searchQuery = state.searchQuery,
+                    onRetrySearch = onSearchChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                )
+            }
         } else if (displayedProducts.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(if (compactCatalog) 4.dp else 24.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    if (state.searchQuery.isBlank() && state.products.isEmpty() && readStatus != ReadStatus.READY) {
-                        CatalogLoadStatus(readStatus, lang, onRetryRefresh)
-                    } else {
-                        Text(
-                            text = lang.tr(
-                                "لا توجد أصناف مطابقة للبحث أو التصنيف المحدد",
-                                "No products match the current search or filter"
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (state.searchQuery.isNotBlank() ||
-                            effectiveSelectedCategory != ProductCategory.ALL ||
-                            stockFilter != CatalogStockFilter.ALL
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    onSearchChange("")
-                                    onCategorySelect(ProductCategory.ALL)
-                                    stockFilter = CatalogStockFilter.ALL
-                                }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (state.searchQuery.isBlank() && state.products.isEmpty() && readStatus != ReadStatus.READY) {
+                            CatalogLoadStatus(readStatus, lang, onRetryRefresh)
+                        } else {
+                            Text(
+                                text = lang.tr(
+                                    "لا توجد أصناف مطابقة للبحث أو التصنيف المحدد",
+                                    "No products match the current search or filter"
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (state.searchQuery.isNotBlank() ||
+                                effectiveSelectedCategory != ProductCategory.ALL ||
+                                stockFilter != CatalogStockFilter.ALL
                             ) {
-                                Text(lang.tr("إعادة ضبط الفلاتر وعرض الكل", "Reset Filters & Show All"))
+                                TextButton(
+                                    onClick = {
+                                        onSearchChange("")
+                                        onCategorySelect(ProductCategory.ALL)
+                                        stockFilter = CatalogStockFilter.ALL
+                                    }
+                                ) {
+                                    Text(lang.tr("إعادة ضبط الفلاتر وعرض الكل", "Reset Filters & Show All"))
+                                }
                             }
                         }
                     }
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(displayedProducts, key = { it.id }) { product ->
-                    CatalogDirectoryRow(
-                        product = product,
-                        lang = lang,
-                        canViewCost = canViewCost,
-                        currency = state.businessInfo.defaultCurrency,
-                        onClick = { onProductClick(product) }
-                    )
-                }
+            items(displayedProducts, key = { it.id }) { product ->
+                CatalogDirectoryRow(
+                    product = product,
+                    lang = lang,
+                    canViewCost = canViewCost,
+                    currency = state.businessInfo.defaultCurrency,
+                    onClick = { onProductClick(product) }
+                )
             }
         }
     }
@@ -694,7 +724,7 @@ private fun CatalogDirectoryRow(
 
     val available = WesternFormatters.formatQuantity(product.stockCountExact).let { quantity ->
         val stockUnit = product.stockUnit(lang)
-        if (stockUnit == product.unit(lang)) quantity else "$quantity $stockUnit"
+        if (stockUnit == product.unit(lang)) quantity else quantityWithUnitLabel(product.stockCountExact, stockUnit)
     }
     val stockBadgeText = when {
         !product.isStockTracked -> lang.tr("بدون جرد", "Non-stock")
@@ -711,14 +741,14 @@ private fun CatalogDirectoryRow(
 
     val stockBadgeBg = when {
         !product.isStockTracked -> MaterialTheme.colorScheme.surfaceVariant
-        isOutOfStock -> TraderTheme.financial.debitContainer
+        isOutOfStock -> MaterialTheme.colorScheme.errorContainer
         isLowStock -> TraderTheme.financial.warningContainer
         else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
     }
 
     val stockBadgeTextColor = when {
         !product.isStockTracked -> MaterialTheme.colorScheme.onSurfaceVariant
-        isOutOfStock -> TraderTheme.financial.onDebitContainer
+        isOutOfStock -> MaterialTheme.colorScheme.onErrorContainer
         isLowStock -> TraderTheme.financial.onWarningContainer
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -731,69 +761,41 @@ private fun CatalogDirectoryRow(
             .fillMaxWidth()
             .testTag("catalog_item_${product.id}")
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Left/Start: Product Name + Unit + Category + Barcode (no cost or cart buttons here)
+        val stacked = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f
+        val identity: @Composable (Modifier) -> Unit = { size ->
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = size,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = product.name(lang),
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.onSurface
                 )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                DetailLine {
                     Text(
-                        text = product.unit(lang),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "•",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline
-                    )
-                    Text(
-                        text = product.category.label(lang),
+                        text = listOf(product.unit(lang), product.category.label(lang))
+                            .filter { it.isNotBlank() }.joinToString(" • "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (product.barcode.isNotBlank()) {
-                        Text(
-                            text = "•",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.outline
-                        )
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Text(
                                 text = product.barcode,
+                                modifier = if (stacked) Modifier.fillMaxWidth() else Modifier,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            // Right/End: Selling Price + Restrained Availability Pill
+        }
+        val amounts: @Composable () -> Unit = {
             Column(
-                horizontalAlignment = Alignment.End,
+                horizontalAlignment = if (stacked) Alignment.Start else Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
@@ -825,10 +827,24 @@ private fun CatalogDirectoryRow(
                 }
             }
         }
+        val body = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
+        if (stacked) {
+            Column(body, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                identity(Modifier.fillMaxWidth())
+                amounts()
+            }
+        } else {
+            Row(body, verticalAlignment = Alignment.CenterVertically) {
+                identity(Modifier.weight(1f))
+                Spacer(Modifier.width(12.dp))
+                amounts()
+            }
+        }
     }
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun ProductDetailScreen(
     state: TraderUiState,
     onBack: () -> Unit,
@@ -864,7 +880,7 @@ fun ProductDetailScreen(
                     null -> lang.tr("بيانات الصنف غير متاحة.", "Product details unavailable.")
                 }
             )
-            Button(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) {
+            StitchPrimaryButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(lang.tr("رجوع", "Back"))
             }
         }
@@ -1015,74 +1031,58 @@ fun ProductDetailScreen(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Category Chip & Unit Row
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        DetailLine {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                                ) {
-                                    Text(
-                                        text = product.category.label(lang),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant
-                                ) {
-                                    Text(
-                                        text = product.unit(lang),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
+                                Text(
+                                    text = product.category.label(lang),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
                             }
 
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
                             ) {
-                                if (product.isWeightedDisplayOnly) {
-                                    StitchBadge(
-                                        text = lang.tr("صنف وزني", "Weighted Item"),
-                                        tone = StitchBadgeTone.PRIMARY
-                                    )
+                                Text(
+                                    text = product.unit(lang),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            if (product.isWeightedDisplayOnly) {
+                                StitchBadge(
+                                    text = lang.tr("صنف وزني", "Weighted Item"),
+                                    tone = StitchBadgeTone.PRIMARY
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (product.isStockTracked) {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer
                                 }
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (product.isStockTracked) {
-                                        MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Text(
+                                    text = if (product.isStockTracked) {
+                                        lang.tr("صنف مخزني", "Stock Item")
                                     } else {
-                                        MaterialTheme.colorScheme.secondaryContainer
-                                    }
-                                ) {
-                                    Text(
-                                        text = if (product.isStockTracked) {
-                                            lang.tr("صنف مخزني", "Stock Item")
-                                        } else {
-                                            lang.tr("بدون جرد", "Non-Stock")
-                                        },
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (product.isStockTracked) {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        } else {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        },
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
+                                        lang.tr("بدون جرد", "Non-Stock")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (product.isStockTracked) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    },
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
                             }
                         }
 
@@ -1153,10 +1153,11 @@ fun ProductDetailScreen(
                         }
 
                         // Price and Margin Figures
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top
+                            maxItemsInEachRow = if (LocalDensity.current.fontScale > 1.15f) 1 else 2,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             // Selling Price (Always visible to all roles)
                             Column(modifier = Modifier.weight(1f)) {
@@ -1200,10 +1201,10 @@ fun ProductDetailScreen(
                                         text = buildString {
                                             append(lang.tr("الهامش:", "Margin:"))
                                             append(" ${StitchBidiUtils.formatHumanMoney2dp(unitMargin, state.businessInfo.defaultCurrency, lang)}")
-                                            if (marginPercent != null) append(" (${WesternFormatters.formatNumber(marginPercent)}%)")
+                                            if (marginPercent != null) append(" \u2066(${WesternFormatters.formatNumber(marginPercent)}%)\u2069")
                                         },
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            color = if (unitMargin.signum() >= 0) TraderTheme.financial.income else TraderTheme.financial.debit,
+                                            color = if (unitMargin.signum() >= 0) TraderTheme.financial.income else MaterialTheme.colorScheme.error,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     )
@@ -1214,7 +1215,7 @@ fun ProductDetailScreen(
                         // Price Edit Action (Authorized Manager/Owner only)
                         if (canEditProducts && priceSupported) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                            OutlinedButton(
+                            StitchTonalButton(
                                 onClick = { isEditPriceOpen = true },
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
@@ -1237,12 +1238,12 @@ fun ProductDetailScreen(
             // Card 3: Stock Status & Warehouse Location (Restrained Tonal Alert Card)
             item {
                 val containerColor = when {
-                    isOutOfStock -> TraderTheme.financial.debitContainer.copy(alpha = 0.25f)
+                    isOutOfStock -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
                     isLowStock -> TraderTheme.financial.warningContainer.copy(alpha = 0.25f)
                     else -> MaterialTheme.colorScheme.surface
                 }
                 val borderColor = when {
-                    isOutOfStock -> TraderTheme.financial.debit.copy(alpha = 0.35f)
+                    isOutOfStock -> MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
                     isLowStock -> TraderTheme.financial.warning.copy(alpha = 0.35f)
                     else -> MaterialTheme.colorScheme.outlineVariant
                 }
@@ -1260,11 +1261,7 @@ fun ProductDetailScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         // Section Header with Status Badge
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        DetailLine {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1273,7 +1270,7 @@ fun ProductDetailScreen(
                                     imageVector = Icons.Default.Inventory2,
                                     contentDescription = null,
                                     tint = when {
-                                        isOutOfStock -> TraderTheme.financial.debit
+                                        isOutOfStock -> MaterialTheme.colorScheme.error
                                         isLowStock -> TraderTheme.financial.warning
                                         else -> MaterialTheme.colorScheme.primary
                                     },
@@ -1297,11 +1294,7 @@ fun ProductDetailScreen(
 
                         if (product.isStockTracked) {
                             // Stock Count & Threshold
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            DetailLine {
                                 Column {
                                     Text(
                                         text = lang.tr("المخزون المتوفر حالياً", "Current Stock"),
@@ -1309,10 +1302,10 @@ fun ProductDetailScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "${WesternFormatters.formatQuantity(product.stockCountExact)} ${product.stockUnit(lang)}",
+                                        text = quantityWithUnitLabel(product.stockCountExact, product.stockUnit(lang)),
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = when {
-                                            isOutOfStock -> TraderTheme.financial.debit
+                                            isOutOfStock -> MaterialTheme.colorScheme.error
                                             isLowStock -> TraderTheme.financial.warning
                                             else -> MaterialTheme.colorScheme.onSurface
                                         },
@@ -1320,7 +1313,7 @@ fun ProductDetailScreen(
                                     )
                                 }
 
-                                Column(horizontalAlignment = Alignment.End) {
+                                Column {
                                     Text(
                                         text = lang.tr("حد إعادة الطلب (الإنذار)", "Reorder Threshold"),
                                         style = MaterialTheme.typography.labelSmall,
@@ -1328,7 +1321,7 @@ fun ProductDetailScreen(
                                     )
                                     Text(
                                         text = product.minStockThresholdExact?.let {
-                                            "${WesternFormatters.formatQuantity(it)} ${product.stockUnit(lang)}"
+                                            quantityWithUnitLabel(it, product.stockUnit(lang))
                                         } ?: "—",
                                         style = MaterialTheme.typography.titleSmall.copy(
                                             fontFamily = MonoFontFamily,
@@ -1340,11 +1333,7 @@ fun ProductDetailScreen(
                             }
 
                             // Storage Location
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            DetailLine {
                                 Text(
                                     text = lang.tr("الموقع والمكان:", "Storage Location:"),
                                     style = MaterialTheme.typography.bodySmall,
@@ -1360,7 +1349,7 @@ fun ProductDetailScreen(
                             // Stock Adjustment Action (Strictly Owner/Manager guarded)
                             if (canAdjustStock) {
                                 HorizontalDivider(color = borderColor.copy(alpha = 0.5f))
-                                Button(
+                                StitchPrimaryButton(
                                     onClick = { isAdjustStockOpen = true },
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
@@ -1499,7 +1488,7 @@ fun ProductDetailScreen(
                             // Edit Product Dialog Button (Manager/Owner only)
                             if (canEditProducts && (if (isDemo) onSaveProduct != null else loadEdit != null && saveEdit != null)) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                                OutlinedButton(
+                                StitchTonalButton(
                                     onClick = { isEditProductOpen = true },
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
@@ -1618,7 +1607,7 @@ fun ProductDetailScreen(
                                     textAlign = TextAlign.Center
                                 )
                                 if (onRetryHistory != null) {
-                                    OutlinedButton(
+                                    StitchTonalButton(
                                         onClick = { onRetryHistory(product.id) },
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
@@ -1698,7 +1687,7 @@ fun ProductDetailScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
+                StitchPrimaryButton(
                     onClick = { onAddToBasket(product) },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -1706,27 +1695,33 @@ fun ProductDetailScreen(
                         .heightIn(min = 52.dp)
                         .testTag("product_detail_add_to_basket_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.AddShoppingCart,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = lang.tr("إضافة إلى سلة البيع", "Add to Basket"),
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Spacer(modifier = Modifier.weight(1f))
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = StitchBidiUtils.formatHumanMoney2dp(product.priceExact, state.businessInfo.defaultCurrency, lang),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
+                        Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.AddShoppingCart, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = lang.tr("إضافة إلى سلة البيع", "Add to Basket"),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                        Surface(
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                        ) {
+                            Text(
+                                text = StitchBidiUtils.displayTokens(
+                                    StitchBidiUtils.formatHumanMoney2dp(product.priceExact, state.businessInfo.defaultCurrency, lang)
+                                ),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1751,9 +1746,8 @@ fun ProductDetailScreen(
         val parsedPrice = WesternFormatters.parseMoneyInput(newPriceText, state.businessInfo.defaultCurrencyMinorUnits) ?: BigDecimal.ZERO
         val isBelowCost = canViewCost && product.isStockTracked && parsedPrice > BigDecimal.ZERO && product.costExact?.let { parsedPrice < it } == true
 
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = { if (!state.isActionBusy) isEditPriceOpen = false },
-            shape = RoundedCornerShape(16.dp),
             title = {
                 Text(
                     text = lang.tr("تعديل سعر البيع", "Edit Selling Price"),
@@ -1771,24 +1765,26 @@ fun ProductDetailScreen(
                     )
                     val previous = product.priceExact?.let { StitchBidiUtils.reviewMoney(it, state.businessInfo.defaultCurrency, lang) } ?: lang.tr("غير محدد", "Unset")
                     Text(
-                        text = "${lang.tr("السعر الحالي", "Current price")} · $previous / ${product.unit(lang)}",
-                        style = MaterialTheme.typography.bodySmall
+                        text = product.priceLine(lang.tr("السعر الحالي:", "Current price:"), previous, lang, separator = " "),
+                        modifier = Modifier.testTag("selling_price_current"),
+                        style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading)
                     )
                     if (canViewCost && product.isStockTracked && product.costExact != null) {
                         Text(
-                            text = "${lang.tr("تكلفة الشراء المسجلة:", "Recorded Cost:")} ${StitchBidiUtils.formatHumanMoney2dp(product.costExact, state.businessInfo.defaultCurrency, lang)}",
+                            text = StitchBidiUtils.displayTokens(
+                                "${lang.tr("تكلفة الشراء المسجلة:", "Recorded Cost:")} ${StitchBidiUtils.formatHumanMoney2dp(product.costExact, state.businessInfo.defaultCurrency, lang)}"
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    SelectAllNumericOutlinedTextField(
+                    SelectAllNumericField(
                         enabled = !state.isActionBusy,
                         value = newPriceText,
                         onValueChange = { newPriceText = WesternFormatters.decimalEdit(it) },
                         label = { Text(lang.tr("سعر البيع الجديد (${state.businessInfo.defaultCurrency})", "New selling price (${state.businessInfo.defaultCurrency})")) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1815,7 +1811,7 @@ fun ProductDetailScreen(
                 }
             },
             confirmButton = {
-                Button(
+                StitchPrimaryButton(
                     onClick = {
                         if (parsedPrice > BigDecimal.ZERO) {
                             onUpdatePrice(product, parsedPrice) { success ->
@@ -1843,14 +1839,13 @@ fun ProductDetailScreen(
     if (isAdjustStockOpen && canAdjustStock && product.isStockTracked) {
         var isAddingStock by rememberSaveable { mutableStateOf(true) }
         var qtyInputText by rememberSaveable { mutableStateOf("10") }
-        var stockReasonText by remember {
-            mutableStateOf(lang.tr("استلام بضاعة جديدة للمستودع", "New stock received"))
-        }
+        // Only presets follow the language and direction. A typed reason belongs to the merchant.
+        var selectedReason by rememberSaveable(isAddingStock) { mutableStateOf(0) }
+        var customReason by rememberSaveable { mutableStateOf<String?>(null) }
 
         val rawQty = qtyInputText.toIntOrNull()?.takeIf { it > 0 } ?: 0
         val signedDelta = if (isAddingStock) rawQty else -rawQty
         val resultingStock = product.stockCountExact + signedDelta.toBigDecimal()
-        val isResultValid = rawQty > 0 && resultingStock >= BigDecimal.ZERO && stockReasonText.trim().isNotEmpty()
 
         val reasonPresets = if (isAddingStock) {
             listOf(
@@ -1865,10 +1860,11 @@ fun ProductDetailScreen(
                 lang.tr("استهلاك ضيافة ومحل", "Store internal use")
             )
         }
+        val stockReasonText = customReason ?: reasonPresets[selectedReason]
+        val isResultValid = rawQty > 0 && resultingStock >= BigDecimal.ZERO && stockReasonText.isNotBlank()
 
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = { isAdjustStockOpen = false },
-            shape = RoundedCornerShape(16.dp),
             title = {
                 Text(
                     text = lang.tr("تسوية وتعديل رصيد المخزون", "Inventory Stock Adjustment"),
@@ -1881,51 +1877,34 @@ fun ProductDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "${product.name(lang)} • ${lang.tr("المخزون الحالي:", "Current Stock:")} ${WesternFormatters.formatQuantity(product.stockCountExact)} ${product.stockUnit(lang)}",
+                        text = "${product.name(lang)} • ${lang.tr("المخزون الحالي:", "Current Stock:")} ${quantityWithUnitLabel(product.stockCountExact, product.stockUnit(lang))}",
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     // Add vs Deduct Direction Chips
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
+                    DetailLine {
+                        TraderFilter(
                             selected = isAddingStock,
-                            onClick = {
-                                isAddingStock = true
-                                stockReasonText = lang.tr("استلام بضاعة جديدة للمستودع", "New stock received")
-                            },
+                            onClick = { isAddingStock = true },
                             leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text(lang.tr("إضافة وتوريد (+)", "Add Stock (+)")) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
+                            label = { Text(lang.tr("إضافة وتوريد (+)", "Add Stock (+)")) }
                         )
-                        FilterChip(
+                        TraderFilter(
                             selected = !isAddingStock,
-                            onClick = {
-                                isAddingStock = false
-                                stockReasonText = lang.tr("تالف أو منتهي الصلاحية", "Damaged or expired")
-                            },
+                            onClick = { isAddingStock = false },
                             leadingIcon = { Icon(Icons.Default.Remove, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text(lang.tr("خصم / تالف (−)", "Deduct (−)")) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
+                            label = { Text(lang.tr("خصم / تالف (−)", "Deduct (−)")) }
                         )
                     }
 
-                    SelectAllNumericOutlinedTextField(
+                    SelectAllNumericField(
                         value = qtyInputText,
                         onValueChange = {
                             qtyInputText = WesternFormatters.decimalEdit(it)
                         },
                         isError = qtyInputText.isNotBlank() && rawQty == 0,
-                        supportingText = if (qtyInputText.isNotBlank() && rawQty == 0) ({
-                            Text(lang.tr("أدخل عدداً صحيحاً أكبر من صفر", "Enter a whole quantity greater than zero"))
-                        }) else null,
+                        errorDescription = lang.tr("أدخل عدداً صحيحاً أكبر من صفر", "Enter a whole quantity greater than zero"),
                         label = {
                             Text(
                                 if (isAddingStock) lang.tr("الكمية المضافة", "Quantity to Add")
@@ -1934,7 +1913,6 @@ fun ProductDetailScreen(
                         },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1942,26 +1920,24 @@ fun ProductDetailScreen(
                     )
 
                     // Reason Presets
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(reasonPresets) { preset ->
-                            FilterChip(
-                                selected = stockReasonText == preset,
-                                onClick = { stockReasonText = preset },
-                                label = { Text(preset, style = MaterialTheme.typography.labelSmall) },
-                                modifier = Modifier.heightIn(min = 48.dp)
+                    DetailLine {
+                        reasonPresets.forEachIndexed { index, preset ->
+                            TraderFilter(
+                                selected = customReason == null && selectedReason == index,
+                                onClick = {
+                                    selectedReason = index
+                                    customReason = null
+                                },
+                                label = { Text(preset, style = MaterialTheme.typography.labelSmall) }
                             )
                         }
                     }
 
-                    OutlinedTextField(
+                    TraderField(
                         value = stockReasonText,
-                        onValueChange = { stockReasonText = it },
+                        onValueChange = { customReason = it },
                         label = { Text(lang.tr("سبب التعديل (مطلوب للسجل)", "Reason for Adjustment")) },
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("stock_reason_input")
@@ -1985,8 +1961,8 @@ fun ProductDetailScreen(
                                 )
                             } else {
                                 lang.tr(
-                                    "الرصيد الناتج بعد التعديل: ${WesternFormatters.formatQuantity(resultingStock)} ${product.stockUnit(lang)}",
-                                    "Resulting stock after adjustment: ${WesternFormatters.formatQuantity(resultingStock)} ${product.stockUnit(lang)}"
+                                    "الرصيد الناتج بعد التعديل: ${quantityWithUnitLabel(resultingStock, product.stockUnit(lang))}",
+                                    "Resulting stock after adjustment: ${quantityWithUnitLabel(resultingStock, product.stockUnit(lang))}"
                                 )
                             },
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
@@ -2001,7 +1977,7 @@ fun ProductDetailScreen(
                 }
             },
             confirmButton = {
-                Button(
+                StitchPrimaryButton(
                     onClick = {
                         if (isResultValid) {
                             if (onAdjustStockWithResult != null) {
@@ -2082,7 +2058,7 @@ private fun PendingEditDialog(
             failed = true
         }
     }
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = { if (!sending) close() },
         title = { Text(lang.tr("مراجعة التعديل السابق", "Review previous edit")) },
         text = {
@@ -2118,7 +2094,7 @@ private fun PendingEditDialog(
             }
         },
         confirmButton = {
-            if (original != null) Button(enabled = !sending, onClick = { sending = true }) {
+            if (original != null) StitchPrimaryButton(enabled = !sending, onClick = { sending = true }) {
                 Text(if (sending) lang.tr("جارٍ الإرسال…", "Sending…") else lang.tr("إعادة إرسال التعديل السابق", "Retry previous edit"))
             }
         },
@@ -2151,9 +2127,9 @@ private fun LiveProductEditor(
     }
     val original = snapshot
     if (original == null || save == null || !(original.canEditNames || original.canEditBarcode || original.canEditCost)) {
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = close,
-            text = { Text(when {
+            text = { Text(modifier = Modifier.verticalScroll(rememberScrollState()), text = when {
                 failed -> lang.tr("تعذر تحميل الصنف. حاول مجددًا.", "Could not load product. Try again.")
                 original == null -> lang.tr("جارٍ التحميل…", "Loading…")
                 else -> lang.tr("التعديل متاح عبر الويب فقط.", "Edit this product on the web.")
@@ -2192,33 +2168,34 @@ private fun LiveProductEditor(
             pending = null
         }
     }
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = { if (!busy) close() },
         title = { Text(lang.tr("تعديل الصنف", "Edit product")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (original.canEditNames) {
-                    OutlinedTextField(ar, { ar = it }, enabled = !busy, singleLine = true,
+                    TraderField(ar, { ar = it }, enabled = !busy, singleLine = true,
                         label = { Text(lang.tr("الاسم بالعربية", "Arabic name")) })
-                    OutlinedTextField(en, { en = it }, enabled = !busy, singleLine = true,
+                    TraderField(en, { en = it }, enabled = !busy, singleLine = true,
                         label = { Text(lang.tr("الاسم بالإنجليزية", "English name")) })
                 }
-                if (original.canEditBarcode) OutlinedTextField(code, { code = it }, enabled = !busy,
+                if (original.canEditBarcode) TraderField(code, { code = it }, enabled = !busy,
                     singleLine = true, label = { Text(lang.tr("الباركود", "Barcode")) })
-                if (original.canEditCost) SelectAllNumericOutlinedTextField(
+                if (original.canEditCost) SelectAllNumericField(
                     value = cost, enabled = !busy, isError = badCost,
+                    errorDescription = if (clearingCost) lang.tr("لا يمكن مسح التكلفة. أعد القيمة أو أدخل تكلفة جديدة.",
+                        "Cost cannot be cleared. Restore it or enter a new cost.") else costHint(lang),
                     onValueChange = { cost = WesternFormatters.decimalEdit(it) },
                     label = { Text(lang.tr("تكلفة الوحدة الأساسية", "Base unit cost") +
                         " (\u2066${WesternFormatters.formatReceiptCurrencyTag(currency, lang)}\u2069)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                 )
-                if (clearingCost) Text(lang.tr("لا يمكن مسح التكلفة. أعد القيمة أو أدخل تكلفة جديدة.", "Cost cannot be cleared. Restore it or enter a new cost."), color = MaterialTheme.colorScheme.error)
-                else if (badInput) Text(lang.tr("راجع الحقول المعدّلة.", "Check the edited fields."), color = MaterialTheme.colorScheme.error)
+                if (!badCost && badInput) Text(lang.tr("راجع الحقول المعدّلة.", "Check the edited fields."), color = MaterialTheme.colorScheme.error)
                 if (failed) Text(lang.tr("لم يتم تأكيد الحفظ. أعد فتح التعديل لمراجعة الطلب.", "Save unconfirmed. Reopen the editor to review the request."), color = MaterialTheme.colorScheme.error)
             }
         },
         confirmButton = {
-            Button(enabled = changed && !busy && !badInput, onClick = {
+            StitchPrimaryButton(enabled = changed && !busy && !badInput, onClick = {
                 failed = false
                 pending = CatalogDraft(ar, en, code, amount.takeIf { costChanged })
             }) { Text(if (busy) lang.tr("جارٍ الحفظ…", "Saving…") else lang.tr("حفظ", "Save")) }
@@ -2292,7 +2269,7 @@ internal fun ProductEditorDialog(
     val parsedMinStock = minStockText.toIntOrNull() ?: 3
     val canSubmit = nameAr.trim().length >= 2 && (!allowPriceAndUnitEdit || parsedPrice.signum() > 0) && validCost
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -2311,12 +2288,11 @@ internal fun ProductEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedTextField(
+                TraderField(
                     value = nameAr,
                     onValueChange = { nameAr = it },
                     label = { Text(lang.tr("اسم الصنف بالعربية *", "Arabic Product Name *")) },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("product_editor_name_input")
@@ -2326,7 +2302,7 @@ internal fun ProductEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SelectAllNumericOutlinedTextField(
+                    SelectAllNumericField(
                         value = priceText,
                         readOnly = !allowPriceAndUnitEdit,
                         onValueChange = {
@@ -2339,12 +2315,11 @@ internal fun ProductEditorDialog(
                         },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("product_editor_price_input")
                     )
-                    SelectAllNumericOutlinedTextField(
+                    SelectAllNumericField(
                         value = costText,
                         onValueChange = {
                             costText = WesternFormatters.decimalEdit(it)
@@ -2352,9 +2327,9 @@ internal fun ProductEditorDialog(
                         },
                         label = { Text(if (allowPriceAndUnitEdit) lang.tr("التكلفة (₪) *", "Unit cost (₪) *") else lang.tr("التكلفة (اختياري)", "Unit cost (optional)")) },
                         isError = costText.isNotBlank() && !validCost,
+                        errorDescription = costHint(lang),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("product_editor_cost_input")
@@ -2365,19 +2340,18 @@ internal fun ProductEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(
+                    TraderField(
                         value = unitAr,
                         readOnly = !allowPriceAndUnitEdit,
                         onValueChange = { unitAr = it },
                         label = { Text(lang.tr("الوحدة (كغم / كيس / علبة)", "Unit (Ar)")) },
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("product_editor_unit_input")
                     )
                     if (!isEditing) {
-                        SelectAllNumericOutlinedTextField(
+                        SelectAllNumericField(
                             value = stockText,
                             onValueChange = {
                                 stockText = WesternFormatters.sanitizeWesternDigits(it).filter { ch -> ch.isDigit() }
@@ -2385,13 +2359,12 @@ internal fun ProductEditorDialog(
                             label = { Text(lang.tr("رصيد افتتاحي", "Opening Stock")) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("product_editor_stock_input")
                         )
                     } else {
-                        SelectAllNumericOutlinedTextField(
+                        SelectAllNumericField(
                             value = minStockText,
                             onValueChange = {
                                 minStockText = WesternFormatters.sanitizeWesternDigits(it).filter { ch -> ch.isDigit() }
@@ -2399,7 +2372,6 @@ internal fun ProductEditorDialog(
                             label = { Text(lang.tr("حد التنبيه الأدنى", "Min Alert Stock")) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("product_editor_min_stock_input")
@@ -2407,61 +2379,41 @@ internal fun ProductEditorDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = barcodeText,
-                        readOnly = !allowPriceAndUnitEdit,
-                        onValueChange = { barcodeText = WesternFormatters.sanitizeWesternDigits(it) },
-                        label = { Text(lang.tr("الباركود / SKU", "Barcode / SKU")) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("product_editor_barcode_input")
-                    )
-                    OutlinedTextField(
-                        value = warehouseAr,
-                        onValueChange = { warehouseAr = it },
-                        label = { Text(lang.tr("المستودع / الرف", "Warehouse / Shelf")) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("product_editor_warehouse_input")
-                    )
-                }
+                TraderField(
+                    value = barcodeText,
+                    readOnly = !allowPriceAndUnitEdit,
+                    onValueChange = { barcodeText = WesternFormatters.sanitizeWesternDigits(it) },
+                    label = { Text(lang.tr("الباركود / SKU", "Barcode / SKU")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("product_editor_barcode_input")
+                )
+                TraderField(
+                    value = warehouseAr,
+                    onValueChange = { warehouseAr = it },
+                    label = { Text(lang.tr("المستودع / الرف", "Warehouse / Shelf")) },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Content),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("product_editor_warehouse_input")
+                )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = lotBatchText,
-                        onValueChange = { lotBatchText = it },
-                        label = { Text(lang.tr("رقم التشغيلة (Lot)", "Lot / Batch")) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("product_editor_lot_input")
-                    )
-                    OutlinedTextField(
-                        value = expiryText,
-                        onValueChange = { expiryText = WesternFormatters.sanitizeWesternDigits(it) },
-                        label = { Text(lang.tr("تاريخ الصلاحية (YYYY-MM)", "Expiry Date")) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("product_editor_expiry_input")
-                    )
-                }
+                TraderField(
+                    value = lotBatchText,
+                    onValueChange = { lotBatchText = it },
+                    label = { Text(lang.tr("رقم التشغيلة", "Lot / Batch")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("product_editor_lot_input")
+                )
+                TraderField(
+                    value = expiryText,
+                    onValueChange = { expiryText = WesternFormatters.sanitizeWesternDigits(it) },
+                    label = { Text(lang.tr("تاريخ الصلاحية", "Expiry Date")) },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("product_editor_expiry_input")
+                )
 
                 // Weighted / Fractional goods toggle (display-only honesty)
-                FilterChip(
+                TraderFilter(
                     selected = isWeightedDisplayOnly,
                     onClick = { isWeightedDisplayOnly = !isWeightedDisplayOnly },
                     label = {
@@ -2478,7 +2430,7 @@ internal fun ProductEditorDialog(
             }
         },
         confirmButton = {
-            Button(
+            StitchPrimaryButton(
                 onClick = {
                     if (canSubmit) {
                         onConfirmSave(
@@ -2524,7 +2476,7 @@ private fun StockCountTransferPreviewDialog(
     val expiryTracked = remember(products) { products.filter { !it.expiryDate.isNullOrBlank() } }
     val weightedItems = remember(products) { products.filter { it.isWeightedDisplayOnly } }
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -2545,21 +2497,22 @@ private fun StockCountTransferPreviewDialog(
                 Text(lang.tr("للعرض فقط. لا يمكن نقل مخزون من هنا.", "Preview only. This screen cannot move stock."))
                 Text(lang.tr("مواقع الأصناف المحمّلة", "Locations in loaded items"),
                     style = MaterialTheme.typography.titleSmall)
-                Text(locations.joinToString("\n").ifBlank { lang.tr("الموقع غير متاح", "Location unavailable") },
+                Text(locations.joinToString("\n") { "\u2068${StitchBidiUtils.displayTokens(it)}\u2069" }.ifBlank { lang.tr("الموقع غير متاح", "Location unavailable") },
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 HorizontalDivider()
 
+                val shown = expiryTracked.take(4)
+                val total = WesternFormatters.formatInt(expiryTracked.size)
+                val count = WesternFormatters.formatInt(shown.size)
+                val scope = if (shown.size == expiryTracked.size) total else lang.tr("أول $count من $total", "first $count of $total")
                 Text(
-                    text = lang.tr(
-                        "أصناف بتشغيلة وتاريخ صلاحية (${WesternFormatters.formatInt(expiryTracked.size)} صنف):",
-                        "Lot & Expiry Tracked Items (${WesternFormatters.formatInt(expiryTracked.size)}):"
-                    ),
+                    text = lang.tr("أصناف بتاريخ صلاحية ($scope)", "Items with expiry dates ($scope)"),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                 )
-                expiryTracked.take(4).forEach { item ->
+                shown.forEach { item ->
                     Text(
-                        text = "• ${item.name(lang)} — ${lang.tr("التشغيلة:", "Lot:")} \u2066${item.lotBatchCode ?: "—"}\u2069 • ${lang.tr("صلاحية:", "Exp:")} ${item.expiryDate}",
+                        text = "• ${item.name(lang)} — ${lang.tr("التشغيلة:", "Lot:")} \u2066${item.lotBatchCode ?: "—"}\u2069 • ${lang.tr("صلاحية:", "Exp:")} \u2066${item.expiryDate}\u2069",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -2569,15 +2522,17 @@ private fun StockCountTransferPreviewDialog(
                     HorizontalDivider()
                     Text(
                         text = lang.tr(
-                            "أصناف موزونة بالجرام/الكيلو (${WesternFormatters.formatInt(weightedItems.size)} صنف — عرض مرجعي):",
-                            "Weighted Goods (${WesternFormatters.formatInt(weightedItems.size)} — display reference):"
+                            "أسعار الأصناف الموزونة حسب الوحدة",
+                            "Weighted items by selling unit"
                         ),
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                     )
+                    // The display flag does not establish a kilogram conversion for a pack or a tub.
                     weightedItems.forEach { item ->
                         Text(
-                            text = "• ${item.name(lang)} (${StitchBidiUtils.formatHumanMoney2dp(item.priceExact, currency, lang)} / ${item.unit(lang)}) — \u20660.250\u2069 ${lang.tr("كغم", "kg")} = ${StitchBidiUtils.formatHumanMoney2dp(item.priceExact?.multiply(BigDecimal("0.25")), currency, lang)}",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = item.priceLine("• ${item.name(lang)}",
+                                StitchBidiUtils.formatHumanMoney2dp(item.priceExact, currency, lang), lang),
+                            style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -2585,7 +2540,7 @@ private fun StockCountTransferPreviewDialog(
             }
         },
         confirmButton = {
-            Button(
+            StitchPrimaryButton(
                 onClick = onDismiss,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.testTag("close_stock_transfer_preview_button")
@@ -2627,7 +2582,7 @@ private fun StockMovementRow(
                 )
                 Text(
                     text = sm.date,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -2638,7 +2593,7 @@ private fun StockMovementRow(
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontWeight = FontWeight.Bold
                     ),
-                    color = if (isPositive) TraderTheme.financial.income else TraderTheme.financial.debit
+                    color = if (isPositive) TraderTheme.financial.income else MaterialTheme.colorScheme.error
                 )
                 Text(
                     text = "${lang.tr("الرصيد:", "Stock:")} ${WesternFormatters.formatQuantity(sm.resultingStock)}",
@@ -2683,7 +2638,7 @@ private fun LiveStockMovementRow(
                 )
                 Text(
                     text = item.date,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -2694,7 +2649,7 @@ private fun LiveStockMovementRow(
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontWeight = FontWeight.Bold
                     ),
-                    color = if (isPositive) TraderTheme.financial.income else TraderTheme.financial.debit
+                    color = if (isPositive) TraderTheme.financial.income else MaterialTheme.colorScheme.error
                 )
                 Text(
                     text = "${lang.tr("الرصيد:", "Stock:")} $resultingStr",
@@ -2729,7 +2684,6 @@ internal fun CatalogGuardNotice(
 ) {
     Box(
         modifier = modifier
-            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -2778,7 +2732,7 @@ internal fun CatalogGuardNotice(
                         color = MaterialTheme.colorScheme.error,
                         textAlign = TextAlign.Center
                     )
-                    Button(
+                    StitchPrimaryButton(
                         onClick = { onRetrySearch(searchQuery) },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
@@ -2813,3 +2767,8 @@ internal fun CatalogLoadStatus(readStatus: ReadStatus, lang: AppLanguage, onRetr
         }
     }
 }
+
+private fun costHint(lang: AppLanguage) = lang.tr(
+    "أدخل تكلفة غير سالبة بمنزلتين عشريتين كحد أقصى.",
+    "Enter a non-negative cost with up to two decimal places."
+)

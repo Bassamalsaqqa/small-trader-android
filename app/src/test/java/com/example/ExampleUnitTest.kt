@@ -329,7 +329,7 @@ class ExampleUnitTest {
     // =========================================================================
 
     @Test
-    fun customerCreditLimit_isEnforcedAuthoritatively(): Unit = kotlinx.coroutines.runBlocking {
+    fun customerDebtAlert_preservesBalanceAndPosts(): Unit = kotlinx.coroutines.runBlocking {
         val repo = OfflineDemoTraderRepository()
         val viewModel = TraderViewModel(repo)
         val customer = repo.getCustomers().first { it.id == "cust_02" } // Um Samer: balance 90, limit 800
@@ -359,12 +359,10 @@ class ExampleUnitTest {
         // Attempting to post credit sale exceeding limit
         viewModel.completeCashSale(asCreditDebt = true)
 
-        // Must be rejected by domain engine
-        assertEquals("Invoice must not be posted when credit limit is exceeded", initialInvoicesCount, viewModel.uiState.value.invoices.size)
-        val updatedCustomer = viewModel.uiState.value.customers.first { it.id == customer.id }
-        assertEquals(customer.balanceIls, updatedCustomer.balanceIls, 0.001)
-        assertNotNull(viewModel.uiState.value.lastScannedBannerAr)
-        assertTrue(viewModel.uiState.value.lastScannedBannerAr!!.contains("سقف الدين"))
+        assertEquals(initialInvoicesCount + 1, viewModel.uiState.value.invoices.size)
+        val updated = viewModel.uiState.value.customers.first { it.id == customer.id }
+        assertEquals(customer.creditLimitExact, updated.creditLimitExact)
+        assertEquals(0, updated.balanceExact!!.compareTo(java.math.BigDecimal("840.00")))
     }
 
     // =========================================================================
@@ -403,8 +401,9 @@ class ExampleUnitTest {
         assertEquals(-200.00, updatedSup2.balanceOwedIls, 0.001)
 
         // Assert: Supplier Payables must NOT conflate the 200.00 advance
-        val expectedPayables = 1200.00 + 850.00 // sup_01 (1200) + sup_03 (850)
-        assertEquals(expectedPayables, viewModel.uiState.value.totalSupplierPayablesIls, 0.001)
+        val expectedPayables = BigDecimal("1518.00") // 1,200 + 318
+        assertEquals(expectedPayables, viewModel.uiState.value.totalSupplierPayablesExact)
+        assertEquals(expectedPayables.toDouble(), viewModel.uiState.value.totalSupplierPayablesIls, 0.001)
         assertEquals(200.00, viewModel.uiState.value.totalSupplierAdvancesIls, 0.001)
     }
 
@@ -1321,10 +1320,11 @@ class ExampleUnitTest {
         assertEquals(invoicesAfterLargerTender, viewModel.uiState.value.invoices.size)
 
         // ---------------------------------------------------------------------
-        // 3. Credit Without Customer -> Credit Over Limit -> Recovery & Truthful Full Credit Retry
+        // 3. Missing customer -> confirmed credit above alert -> separate customer switch
         // ---------------------------------------------------------------------
         viewModel.startFreshSale()
-        viewModel.addCustomQuickItem("طلبية تموين جملة", "750.00")
+        viewModel.addProductToBasket(oliveOil, 1)
+        viewModel.addCustomQuickItem("طلبية تموين جملة", "712.00")
         viewModel.navigateTo(TraderScreen.CASH_PAYMENT)
 
         // 3a. Attempting credit sale without an assigned customer fails recoverably
@@ -1338,14 +1338,36 @@ class ExampleUnitTest {
         viewModel.assignCustomerToSale(umSamer)
         assertEquals(null, viewModel.uiState.value.checkoutErrorMessage)
         assertTrue(viewModel.uiState.value.wouldCreditExceedCustomerLimit)
-        assertEquals(40.00, viewModel.uiState.value.creditCeilingExcessIls, 0.001)
+        val before = viewModel.uiState.value
+        assertEquals(0, BigDecimal("40.00").compareTo(before.creditCeilingExcessExact))
+        val stock = before.products.single { it.id == oliveOil.id }.stockCountExact
+        repeat(2) { viewModel.completeCashSale(asCreditDebt = true) }
+        val after = viewModel.uiState.value
+        assertEquals(TraderScreen.RECEIPT, after.currentScreen)
+        assertEquals(before.invoices.size + 1, after.invoices.size)
+        val receipt = after.invoices.single { it.clientEventId == before.currentSaleClientEventId }
+        assertEquals(umSamer.id, receipt.customerId)
+        assertEquals(0, receipt.cashReceivedExact.signum())
+        assertEquals(0, receipt.changeReturnedExact.signum())
+        assertEquals(0, BigDecimal("750.00").compareTo(receipt.remainingDebitExact))
+        assertEquals(before.drawerTotalCashIls, after.drawerTotalCashIls, 0.0)
+        assertEquals(0, (stock - BigDecimal.ONE).compareTo(after.products.single { it.id == oliveOil.id }.stockCountExact))
+        val charged = after.customers.single { it.id == umSamer.id }
+        assertEquals(0, BigDecimal("840.00").compareTo(charged.balanceExact!!))
+        assertEquals(umSamer.creditLimitExact, charged.creditLimitExact)
+        // Exercise repository replay too, independently of the empty-basket UI guard.
+        val replay = kotlinx.coroutines.runBlocking { repo.recordSale(receipt).getOrThrow() }
+        assertEquals(receipt.id, replay.id)
+        assertEquals(after.invoices.size, repo.getInvoices().size)
+        assertEquals(charged.balanceExact, repo.getCustomers().single { it.id == charged.id }.balanceExact)
+        assertEquals(0, (stock - BigDecimal.ONE).compareTo(repo.findProductById(oliveOil.id)!!.stockCountExact))
 
-        // Attempting credit sale over limit is rejected and surfaces specific ceiling error
-        viewModel.completeCashSale(asCreditDebt = true)
-        assertNotNull(viewModel.uiState.value.checkoutErrorMessage)
-        assertEquals(TraderScreen.CASH_PAYMENT, viewModel.uiState.value.currentScreen)
-
-        // 3c. Recover by assigning Abu Tareq (balance 245.00, limit 1500.00) -> 245 + 750 = 995 <= 1500
+        // 3c. Switch customers before confirming a separate credit sale.
+        viewModel.startFreshSale()
+        viewModel.addCustomQuickItem("طلبية تموين جملة", "750.00")
+        viewModel.navigateTo(TraderScreen.CASH_PAYMENT)
+        viewModel.assignCustomerToSale(charged)
+        assertTrue(viewModel.uiState.value.wouldCreditExceedCustomerLimit)
         // Even if cashInputText had "50" typed earlier, posting on credit is 100% credit (0.00 drawer cash)
         viewModel.updateCashInputText("50")
         val abuTareq = viewModel.uiState.value.customers.first { it.id == "cust_01" }
@@ -1366,6 +1388,8 @@ class ExampleUnitTest {
         assertFalse(creditReceipt.isPaidInFull)
         assertEquals("Physical cash drawer must not change on credit sale", drawerBeforeCredit, viewModel.uiState.value.drawerTotalCashIls, 0.001)
 
+        assertEquals(abuTareq.id, creditReceipt.customerId)
+        assertEquals(charged.balanceExact, viewModel.uiState.value.customers.single { it.id == charged.id }.balanceExact)
         val updatedAbuTareq = viewModel.uiState.value.customers.first { it.id == "cust_01" }
         assertEquals(balanceBeforeCredit + 750.00, updatedAbuTareq.balanceIls, 0.001)
     }
@@ -1585,13 +1609,13 @@ class ExampleUnitTest {
         val darkBgR = com.example.ui.theme.CanvasBackgroundDark.red
         val darkSurfaceR = com.example.ui.theme.CardSurfaceDark.red
         val darkVariantR = com.example.ui.theme.SurfaceVariantDark.red
-        assertTrue("Dark canvas is comfortable slate, not near-black", darkBgR > 0.08f)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF0B1728), com.example.ui.theme.CanvasBackgroundDark)
         assertTrue("Dark card surface is elevated above dark canvas", darkSurfaceR > darkBgR)
         assertTrue("Dark surfaceVariant is elevated above dark card surface", darkVariantR > darkSurfaceR)
 
-        // 3. Dark debit color is warm vermilion (green > blue), never pastel pink
-        val darkDebit = com.example.ui.theme.DarkFinancialColors.debit
-        assertTrue("Dark debit has warm vermilion balance (green > blue, not pink)", darkDebit.green > darkDebit.blue)
+        // Outstanding balances are neutral, distinct from destructive actions.
+        assertEquals(androidx.compose.ui.graphics.Color(0xFFE7D9FF), com.example.ui.theme.DarkFinancialColors.debit)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF553589), com.example.ui.theme.LightFinancialColors.debit)
 
         // 4. Theme toggle works across Home, New Sale, Customers, and Financial Reports
         for (screen in listOf(
@@ -1780,6 +1804,23 @@ class ExampleUnitTest {
     // =========================================================================
     // 35. Interactive Demo: Customer/Supplier Editing & Physical GRN vs Financial Bill
     // =========================================================================
+
+    @Test
+    fun profileEditPreservesOptionalDebtAlert() {
+        val repo = OfflineDemoTraderRepository()
+        val vm = TraderViewModel(repo)
+        val customer = vm.uiState.value.customers.first()
+        vm.selectCustomerForDetail(customer)
+        for (value in listOf(null, java.math.BigDecimal.ZERO, java.math.BigDecimal("1234.567891"), null)) {
+            assertTrue(vm.updateCustomer(customer.id, "Name", "", "", false, false, true, value))
+            assertEquals(value, repo.getCustomers().first { it.id == customer.id }.creditLimitExact)
+            assertTrue(vm.updateCustomer(customer.id, "Changed", "0599000000", ""))
+            val changed = repo.getCustomers().first { it.id == customer.id }
+            assertEquals("Changed", changed.nameAr)
+            assertEquals("0599000000", changed.phone)
+            assertEquals(value, changed.creditLimitExact)
+        }
+    }
 
     @Test
     fun customerAndSupplierEditing_andPhysicalGoodsReceiptGrn_preserveFinancialAndStockSeparation() {
@@ -2002,6 +2043,24 @@ class ExampleUnitTest {
     // =========================================================================
     // 38. Regression: Sample Catalog Financial Consistency (#INV-1036, #INV-1038 & Statements)
     // =========================================================================
+
+    @Test
+    fun samplePurchaseLinesMatchBillsReceiptsAndSupplierPayables() {
+        val bills = SampleCatalog.initialPurchaseBills
+        assertEquals(listOf("301", "302", "303"), bills.map { it.billNumber })
+        for (bill in bills) {
+            val line = bill.lines.single()
+            assertEquals(bill.expectedProductId, line.productId)
+            assertEquals(bill.expectedQuantityExact, line.quantityExact)
+            assertEquals(bill.receivedQuantityExact, line.receivedQuantityExact)
+            assertEquals(bill.isReceived, line.isReceived)
+            assertEquals(bill.billNumber, bill.totalExact, line.quantityExact * requireNotNull(line.unitCostExact))
+            val supplier = SampleCatalog.initialSuppliers.single { it.id == bill.supplierId }
+            assertEquals(bill.totalExact - bill.paidExact, supplier.balanceOwedExact)
+            assertEquals(supplier.balanceOwedExact, bill.remainingPayableExact)
+        }
+        assertEquals(BigDecimal("1968.00"), bills.sumOf { it.remainingPayableExact })
+    }
 
     @Test
     fun sampleCatalogFinancialConsistency_invoicesLineItemsReceiptsCustomerBalancesAndStatements_reconcile100Percent() {

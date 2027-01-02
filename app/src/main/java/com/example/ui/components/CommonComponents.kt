@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.lazy.LazyColumn
@@ -61,25 +63,18 @@ import androidx.compose.material.icons.filled.Store
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.PointOfSale
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -97,7 +92,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -148,7 +142,8 @@ fun SmallTraderTopBar(
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = TraderTheme.palette.nav,
+        contentColor = TraderTheme.palette.navText,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("small_trader_top_bar")
@@ -157,7 +152,7 @@ fun SmallTraderTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(TopAppBarDefaults.windowInsets)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = if (state.currentScreen == TraderScreen.NEW_SALE) 0.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -172,7 +167,7 @@ fun SmallTraderTopBar(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = lang.tr("رجوع", "Back"),
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        tint = TraderTheme.palette.navText,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -195,7 +190,7 @@ fun SmallTraderTopBar(
                             text = state.businessInfo.name(lang),
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp
+                                fontSize = 16.sp
                             ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -203,7 +198,7 @@ fun SmallTraderTopBar(
                         Text(
                             text = state.currentSession.name,
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = TraderTheme.palette.navHeading,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -256,8 +251,10 @@ fun SmallTraderTopBar(
                                     else -> "Small Trader"
                                 }
                             ),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            maxLines = 2,
+                            style = if (state.currentScreen == TraderScreen.NEW_SALE)
+                                MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            else MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            maxLines = if (state.currentScreen == TraderScreen.NEW_SALE) 1 else 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -273,9 +270,10 @@ fun SmallTraderTopBar(
                 Surface(
                     onClick = onToggleLanguage,
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    color = TraderTheme.palette.navHover,
                     modifier = Modifier
-                        .size(48.dp)
+                        .heightIn(min = 48.dp)
+                        .widthIn(min = 48.dp)
                         .semantics {
                             contentDescription = lang.tr(
                                 "تبديل لغة الواجهة إلى الإنجليزية",
@@ -287,10 +285,15 @@ fun SmallTraderTopBar(
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = if (lang == AppLanguage.AR) "EN" else "عربي",
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                                .padding(bottom = if (lang == AppLanguage.EN) 4.dp else 0.dp)
+                                .width(IntrinsicSize.Max),
+                            maxLines = 1,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontSize = 13.sp
+                                color = TraderTheme.palette.navText,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
                             )
                         )
                     }
@@ -300,7 +303,7 @@ fun SmallTraderTopBar(
                 Surface(
                     onClick = { accountOpen = true },
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = TraderTheme.palette.navHover,
                     modifier = Modifier
                         .size(48.dp)
                         .semantics {
@@ -313,7 +316,7 @@ fun SmallTraderTopBar(
                             text = initials,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = TraderTheme.palette.navText,
                                 fontSize = 13.sp
                             )
                         )
@@ -435,7 +438,7 @@ private fun AccountNavigationRow(icon: ImageVector, title: String, testTag: Stri
  * Slot 4: المخزون (Inventory / Catalog)
  * Slot 5: الحسابات (Accounts / People & Debts)
  *
- * Enforces >= 48dp touch targets, TalkBack accessibility bounds, min 12sp typography,
+ * Enforces >= 48dp touch targets, TalkBack accessibility bounds, shared label sizing,
  * and 2x font scale resilience.
  */
 @Composable
@@ -453,99 +456,114 @@ fun SmallTraderBottomBar(
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 2.dp,
+        color = TraderTheme.palette.nav,
+        shadowElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = navBarHeight)
-                .height(IntrinsicSize.Min)
-                .selectableGroup(),
-            verticalAlignment = Alignment.CenterVertically
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            Modifier.fillMaxWidth().wrapContentWidth().widthIn(max = 600.dp).fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars)
         ) {
-            // Slot 1: رئيسية (Home)
-            val isHomeSelected = state.currentScreen == TraderScreen.HOME
-            SmallTraderNavSlot(
-                selected = isHomeSelected,
-                onClick = { onSelectScreen(TraderScreen.HOME) },
-                icon = Icons.Default.Home,
-                label = lang.tr("رئيسية", "Home"),
-                contentDescription = lang.tr("الرئيسية", "Home"),
-                tabTestTag = "nav_home_tab",
-                labelTestTag = "nav_home_label",
-                modifier = Modifier.weight(1f)
-            )
-
-            // Slot 2: مبيعات (Sales / Invoices)
-            val isSalesSelected = state.currentScreen == TraderScreen.INVOICES_HISTORY
-            SmallTraderNavSlot(
-                selected = isSalesSelected,
-                onClick = { onSelectScreen(TraderScreen.INVOICES_HISTORY) },
-                icon = Icons.AutoMirrored.Filled.ReceiptLong,
-                label = lang.tr("مبيعات", "Sales"),
-                contentDescription = lang.tr("المبيعات", "Sales"),
-                tabTestTag = "nav_invoices_tab",
-                labelTestTag = "nav_invoices_label",
-                modifier = Modifier.weight(1f)
-            )
-
-            // Slot 3: Quick Action [+] Center Elevated Button (Stitch ST-01 / ST-03)
-            Box(
-                modifier = Modifier
-                    .width(48.dp)
-                    .fillMaxHeight()
-                    .testTag("nav_quick_add_container"),
-                contentAlignment = Alignment.Center
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+            val labelStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp)
+            val labels = listOf(lang.tr("رئيسية", "Home"), lang.tr("مبيعات", "Sales"),
+                lang.tr("مخزون", "Stock"), lang.tr("حسابات", "People"))
+            val widest = labels.maxOf { measurer.measure(it, style = labelStyle, softWrap = false).size.width }
+            val available = with(density) { ((maxWidth - 48.dp) / 4 - 9.dp).toPx() }
+            val sharedStyle = labelStyle.copy(fontSize = 12.sp * (available / widest).coerceIn(0.75f, 1f))
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .heightIn(min = navBarHeight)
+                    .height(IntrinsicSize.Min)
+                    .selectableGroup(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    onClick = onOpenQuickActions,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    shadowElevation = 2.dp,
+                // Slot 1: رئيسية (Home)
+                val isHomeSelected = state.currentScreen == TraderScreen.HOME
+                SmallTraderNavSlot(
+                    selected = isHomeSelected,
+                    onClick = { onSelectScreen(TraderScreen.HOME) },
+                    icon = Icons.Default.Home,
+                    label = labels[0],
+                    labelStyle = sharedStyle,
+                    contentDescription = lang.tr("الرئيسية", "Home"),
+                    tabTestTag = "nav_home_tab",
+                    labelTestTag = "nav_home_label",
+                    modifier = Modifier.weight(1f)
+                )
+
+                // Slot 2: مبيعات (Sales / Invoices)
+                val isSalesSelected = state.currentScreen == TraderScreen.INVOICES_HISTORY
+                SmallTraderNavSlot(
+                    selected = isSalesSelected,
+                    onClick = { onSelectScreen(TraderScreen.INVOICES_HISTORY) },
+                    icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                    label = labels[1],
+                    labelStyle = sharedStyle,
+                    contentDescription = lang.tr("المبيعات", "Sales"),
+                    tabTestTag = "nav_invoices_tab",
+                    labelTestTag = "nav_invoices_label",
+                    modifier = Modifier.weight(1f)
+                )
+
+                // Slot 3: Quick Action [+] Center Elevated Button (Stitch ST-01 / ST-03)
+                Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .testTag("nav_quick_add")
+                        .width(48.dp)
+                        .padding(vertical = 6.dp)
+                .fillMaxHeight()
+                        .testTag("nav_quick_add_container"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = lang.tr("إجراء سريع جديد", "Quick action"),
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(28.dp)
-                        )
+                    Surface(
+                        onClick = onOpenQuickActions,
+                        shape = CircleShape,
+                        color = TraderTheme.palette.navSelected,
+                        shadowElevation = 0.dp,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("nav_quick_add")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = lang.tr("إجراء سريع جديد", "Quick action"),
+                                tint = TraderTheme.palette.onNavSelected,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
                     }
                 }
+
+                // Slot 4: مخزون (Inventory / Stock)
+                val isInventorySelected = state.currentScreen == TraderScreen.PRODUCTS_CATALOG
+                SmallTraderNavSlot(
+                    selected = isInventorySelected,
+                    onClick = { onSelectScreen(TraderScreen.PRODUCTS_CATALOG) },
+                    icon = Icons.Default.Inventory2,
+                    label = labels[2],
+                    labelStyle = sharedStyle,
+                    contentDescription = lang.tr("المخزون", "Inventory"),
+                    tabTestTag = "nav_inventory_tab",
+                    labelTestTag = "nav_inventory_label",
+                    modifier = Modifier.weight(1f)
+                )
+
+                // Slot 5: حسابات (Accounts / People)
+                val isPeopleSelected = state.currentScreen == TraderScreen.PEOPLE || state.currentScreen == TraderScreen.PURCHASES
+                SmallTraderNavSlot(
+                    selected = isPeopleSelected,
+                    onClick = { onSelectScreen(TraderScreen.PEOPLE) },
+                    icon = Icons.Default.People,
+                    label = labels[3],
+                    labelStyle = sharedStyle,
+                    contentDescription = lang.tr("الحسابات", "People"),
+                    tabTestTag = "nav_people_tab",
+                    labelTestTag = "nav_people_label",
+                    modifier = Modifier.weight(1f)
+                )
             }
-
-            // Slot 4: مخزون (Inventory / Stock)
-            val isInventorySelected = state.currentScreen == TraderScreen.PRODUCTS_CATALOG
-            SmallTraderNavSlot(
-                selected = isInventorySelected,
-                onClick = { onSelectScreen(TraderScreen.PRODUCTS_CATALOG) },
-                icon = Icons.Default.Inventory2,
-                label = lang.tr("مخزون", "Stock"),
-                contentDescription = lang.tr("المخزون", "Inventory"),
-                tabTestTag = "nav_inventory_tab",
-                labelTestTag = "nav_inventory_label",
-                modifier = Modifier.weight(1f)
-            )
-
-            // Slot 5: حسابات (Accounts / People)
-            val isPeopleSelected = state.currentScreen == TraderScreen.PEOPLE || state.currentScreen == TraderScreen.PURCHASES
-            SmallTraderNavSlot(
-                selected = isPeopleSelected,
-                onClick = { onSelectScreen(TraderScreen.PEOPLE) },
-                icon = Icons.Default.People,
-                label = lang.tr("حسابات", "People"),
-                contentDescription = lang.tr("الحسابات", "People"),
-                tabTestTag = "nav_people_tab",
-                labelTestTag = "nav_people_label",
-                modifier = Modifier.weight(1f)
-            )
         }
     }
 }
@@ -556,19 +574,22 @@ private fun SmallTraderNavSlot(
     onClick: () -> Unit,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
+    labelStyle: androidx.compose.ui.text.TextStyle,
     contentDescription: String,
     tabTestTag: String,
     labelTestTag: String,
     modifier: Modifier = Modifier
 ) {
-    val selectedColor = MaterialTheme.colorScheme.primary
-    val unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val selectedColor = TraderTheme.palette.brandMark
+    val unselectedColor = TraderTheme.palette.navText
     val color = if (selected) selectedColor else unselectedColor
 
     Surface(
         onClick = onClick,
-        color = androidx.compose.ui.graphics.Color.Transparent,
+        color = if (selected) TraderTheme.palette.navHover else androidx.compose.ui.graphics.Color.Transparent,
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
+            .padding(vertical = 6.dp)
             .fillMaxHeight()
             .testTag(tabTestTag)
             .semantics(mergeDescendants = true) {
@@ -582,13 +603,11 @@ private fun SmallTraderNavSlot(
             verticalArrangement = Arrangement.Center,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 0.dp, vertical = 4.dp)
+                .padding(horizontal = 4.dp, vertical = 4.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (selected) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent)
                     .padding(horizontal = 12.dp, vertical = 4.dp)
             ) {
                 Icon(
@@ -601,7 +620,7 @@ private fun SmallTraderNavSlot(
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                style = labelStyle,
                 color = color,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 maxLines = 2,
@@ -628,7 +647,7 @@ fun SimulatedBarcodeScannerSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val basketLines = lang.basketLineCount(state.basket.size)
     val linesByProduct = remember(state.basket) { state.basket.groupBy { it.product.id } }
-    val basketSubtotal = state.basketPreview(state.basketSubtotalExact, state.basket.pendingAmount())
+    val basketSubtotal = StitchBidiUtils.displayTokens(state.basketPreview(state.basketSubtotalExact, state.basket.pendingAmount()))
     val bannerText = if (lang == AppLanguage.AR) state.lastScannedBannerAr else state.lastScannedBannerEn
 
     ModalBottomSheet(
@@ -649,33 +668,31 @@ fun SimulatedBarcodeScannerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.QrCodeScanner,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = lang.tr("إدخال الباركود", "Barcode Entry"),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (state.currentSession.isDemoSession) Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant
-                    ) {
-                        Text(
-                            text = lang.tr("وضع المحاكاة", "Simulation"),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                Box(Modifier.weight(1f)) {
+                    DetailLine {
+                        Icon(
+                            imageVector = Icons.Default.QrCodeScanner,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
                         )
+                        Text(
+                            text = lang.tr("إدخال الباركود", "Barcode Entry"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (state.currentSession.isDemoSession) Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = lang.tr("وضع المحاكاة", "Simulation"),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
                 IconButton(
@@ -696,14 +713,14 @@ fun SimulatedBarcodeScannerSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
+                TraderField(
                     value = state.manualBarcodeInput,
                     onValueChange = onManualInputChange,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("manual_barcode_input"),
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    label = { Text(lang.tr("الباركود", "Barcode")) },
                     placeholder = {
                         Text(
                             text = if (!state.currentSession.isDemoSession) lang.tr("الباركود الكامل", "Full barcode") else lang.tr(
@@ -734,7 +751,7 @@ fun SimulatedBarcodeScannerSheet(
                     ),
                     keyboardActions = KeyboardActions(onDone = { onSubmitManual() })
                 )
-                Button(
+                StitchPrimaryButton(
                     onClick = onSubmitManual,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -753,14 +770,14 @@ fun SimulatedBarcodeScannerSheet(
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = when {
-                    bannerText != null && state.isBannerError -> financial.debitContainer
+                    bannerText != null && state.isBannerError -> MaterialTheme.colorScheme.errorContainer
                     bannerText != null -> financial.incomeContainer
                     else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                 },
                 border = BorderStroke(
                     width = 1.dp,
                     color = when {
-                        bannerText != null && state.isBannerError -> financial.debit.copy(alpha = 0.35f)
+                        bannerText != null && state.isBannerError -> MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
                         bannerText != null -> financial.income.copy(alpha = 0.35f)
                         else -> MaterialTheme.colorScheme.outlineVariant
                     }
@@ -769,75 +786,60 @@ fun SimulatedBarcodeScannerSheet(
                     .fillMaxWidth()
                     .testTag("scanner_feedback_banner")
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = bannerText ?: lang.tr(
-                                "السلة الحالية: $basketLines ($basketSubtotal)",
-                                "Current basket: $basketLines ($basketSubtotal)"
-                            ),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = when {
-                                bannerText != null && state.isBannerError -> financial.debit
-                                bannerText != null -> financial.income
-                                else -> MaterialTheme.colorScheme.onSurface
-                            },
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (bannerText != null) {
+                Box(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    ListHeader(title = {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = lang.tr(
-                                    "إجمالي السلة: $basketLines • $basketSubtotal",
-                                    "Basket total: $basketLines • $basketSubtotal"
+                                text = bannerText ?: lang.tr(
+                                    "السلة الحالية: $basketLines ($basketSubtotal)",
+                                    "Current basket: $basketLines ($basketSubtotal)"
                                 ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = when {
+                                    bannerText != null && state.isBannerError -> MaterialTheme.colorScheme.error
+                                    bannerText != null -> financial.income
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            if (bannerText != null) {
+                                Text(
+                                    text = lang.tr(
+                                        "إجمالي السلة: $basketLines • $basketSubtotal",
+                                        "Basket total: $basketLines • $basketSubtotal"
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }) {
+                        if (state.currentSession.isDemoSession) StitchTonalButton(
+                            onClick = onScanRandom,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("scan_random_product_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCodeScanner,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = lang.tr("مسح عشوائي", "Random Scan"),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
-                    }
-
-                    if (state.currentSession.isDemoSession) OutlinedButton(
-                        onClick = onScanRandom,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("scan_random_product_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.QrCodeScanner,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = lang.tr("مسح عشوائي", "Random Scan"),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
                     }
                 }
             }
 
             // 3. Catalog Barcodes for Fast Successive Taps
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            DetailLine {
                 Text(
                     text = lang.tr("اضغط على الصنف لإضافته", "Tap a product to add it"),
                     style = MaterialTheme.typography.labelLarge,
@@ -878,7 +880,7 @@ fun SimulatedBarcodeScannerSheet(
                             (remainingBase <= java.math.BigDecimal.ZERO || (unitConv.compareTo(java.math.BigDecimal.ONE) != 0 && remainingBase < unitConv))
 
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(
@@ -891,15 +893,9 @@ fun SimulatedBarcodeScannerSheet(
                                     .clickable(enabled = !isOutOfStock && !isMaxStock) { onScanProduct(product) }
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                                     .testTag("scanner_preset_${product.id}"),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(end = 10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
+                                ListHeader(title = {
                                     Text(
                                         text = product.name(lang),
                                         style = MaterialTheme.typography.titleSmall,
@@ -908,55 +904,55 @@ fun SimulatedBarcodeScannerSheet(
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         } else {
                                             MaterialTheme.colorScheme.onSurface
-                                        },
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
+                                        }
                                     )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
+                                }) {
+                                    Text(
+                                        text = StitchBidiUtils.displayTokens(StitchBidiUtils.formatHumanMoney2dp(product.priceExact, state.businessInfo.defaultCurrency, lang)),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isOutOfStock) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                }
+                                DetailLine {
+                                    Text(
+                                        text = product.barcode,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    val unitLabel = product.unit(lang).trim()
+                                    if (unitLabel.isNotEmpty()) {
                                         Text(
-                                            text = product.barcode,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                            text = "• $unitLabel",
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        val unitLabel = product.unit(lang).trim()
-                                        if (unitLabel.isNotEmpty()) {
-                                            Text(
-                                                text = "• $unitLabel",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Text(
-                                            text = when {
-                                                !avail.isStockTracked -> lang.tr("• مادة حرة", "• Custom")
-                                                isOutOfStock -> lang.tr("• نفد المخزون", "• Out of stock")
-                                                isMaxStock -> lang.tr(
-                                                    "• الحد الأقصى (${WesternFormatters.formatQuantity(avail.availableQuantityExact)})",
-                                                    "• Max (${WesternFormatters.formatQuantity(avail.availableQuantityExact)})"
-                                                )
-                                                else -> lang.tr(
-                                                    "• متاح ${WesternFormatters.formatQuantity(avail.availableQuantityExact)}",
-                                                    "• Avail ${WesternFormatters.formatQuantity(avail.availableQuantityExact)}"
-                                                )
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = if (isOutOfStock || isMaxStock) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = when {
-                                                isOutOfStock -> financial.debit
-                                                isMaxStock -> financial.warning
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                            }
-                                        )
                                     }
-                                }
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
+                                    Text(
+                                        text = when {
+                                            !avail.isStockTracked -> lang.tr("• مادة حرة", "• Custom")
+                                            isOutOfStock -> lang.tr("• نفد المخزون", "• Out of stock")
+                                            isMaxStock -> lang.tr(
+                                                "• الحد الأقصى (${WesternFormatters.formatQuantity(avail.availableQuantityExact)})",
+                                                "• Max (${WesternFormatters.formatQuantity(avail.availableQuantityExact)})"
+                                            )
+                                            else -> lang.tr(
+                                                "• متاح ${WesternFormatters.formatQuantity(avail.availableQuantityExact)}",
+                                                "• Avail ${WesternFormatters.formatQuantity(avail.availableQuantityExact)}"
+                                            )
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (isOutOfStock || isMaxStock) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = when {
+                                            isOutOfStock -> MaterialTheme.colorScheme.error
+                                            isMaxStock -> financial.warning
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
                                     if (selectedLines.isNotEmpty()) {
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
@@ -973,17 +969,6 @@ fun SimulatedBarcodeScannerSheet(
                                             )
                                         }
                                     }
-
-                                    Text(
-                                        text = StitchBidiUtils.formatHumanMoney2dp(product.priceExact, state.businessInfo.defaultCurrency, lang),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isOutOfStock) {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        }
-                                    )
                                 }
                             }
                             HorizontalDivider(
@@ -1078,14 +1063,14 @@ fun BluetoothPrinterModalSheet(
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = when {
-                    isError -> financial.debitContainer
+                    isError -> MaterialTheme.colorScheme.errorContainer
                     isReady -> financial.incomeContainer
                     else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                 },
                 border = BorderStroke(
                     width = 1.dp,
                     color = when {
-                        isError -> financial.debit.copy(alpha = 0.45f)
+                        isError -> MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
                         isReady -> financial.income.copy(alpha = 0.35f)
                         else -> MaterialTheme.colorScheme.outlineVariant
                     }
@@ -1106,7 +1091,7 @@ fun BluetoothPrinterModalSheet(
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = when {
-                            isError -> financial.debit
+                            isError -> MaterialTheme.colorScheme.error
                             isReady -> financial.income
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
@@ -1137,8 +1122,8 @@ fun BluetoothPrinterModalSheet(
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FilterChip(
+                DetailLine {
+                    TraderFilter(
                         selected = state.receiptPaperWidthMm == 58,
                         onClick = { onSelectPaperWidth(58) },
                         label = {
@@ -1151,7 +1136,7 @@ fun BluetoothPrinterModalSheet(
                             .heightIn(min = 48.dp)
                             .testTag("paper_width_58_chip")
                     )
-                    FilterChip(
+                    TraderFilter(
                         selected = state.receiptPaperWidthMm == 80,
                         onClick = { onSelectPaperWidth(80) },
                         label = {
@@ -1321,7 +1306,7 @@ fun BluetoothPrinterModalSheet(
             }
 
             if (state.activeReceipt != null) {
-                Button(
+                StitchPrimaryButton(
                     onClick = onTestPrint,
                     enabled = state.connectedPrinter != null && state.connectedPrinter.isPaired,
                     modifier = Modifier
@@ -1354,7 +1339,7 @@ fun CustomQuickItemDialog(
     var nameText by remember { mutableStateOf("") }
     var priceText by remember { mutableStateOf("") }
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -1367,22 +1352,20 @@ fun CustomQuickItemDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                TraderField(
                     value = nameText,
                     onValueChange = { nameText = it },
                     label = { Text(language.tr("اسم الصنف (اختياري)", "Item Name (Optional)")) },
                     placeholder = { Text(language.tr("مثال: خضار مشكلة / خبز", "e.g. Produce / Bread")) },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().testTag("custom_item_name_input")
                 )
-                SelectAllNumericOutlinedTextField(
+                SelectAllNumericField(
                     value = priceText,
                     onValueChange = { priceText = WesternFormatters.sanitizeWesternDigits(it) },
                     label = { Text(language.tr("السعر بالشيكل (₪)", "Price in Shekels (₪)")) },
                     placeholder = { Text("10.00") },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Decimal,
@@ -1393,7 +1376,7 @@ fun CustomQuickItemDialog(
             }
         },
         confirmButton = {
-            Button(
+            StitchPrimaryButton(
                 onClick = { onConfirm(nameText, priceText) },
                 enabled = (WesternFormatters.sanitizeWesternDigits(priceText).toDoubleOrNull() ?: 0.0) > 0.0,
                 modifier = Modifier.testTag("custom_item_confirm_button")
@@ -1410,31 +1393,30 @@ fun CustomQuickItemDialog(
 }
 
 /**
- * Reusable numeric input field wrapping [OutlinedTextField] with first-focus full-range selection.
+ * Reusable numeric input field wrapping [NumericEditor] with first-focus full-range selection.
  * Selects the full text on first focus (pointer click or keyboard focus) so immediate typing replaces
  * prefilled/default numeric figures cleanly, while preserving normal cursor placement on subsequent
  * taps or key navigation, preserving unchanged values on blur, and tracking external value updates.
  */
 @Composable
-fun SelectAllNumericOutlinedTextField(
+fun SelectAllNumericField(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     readOnly: Boolean = false,
-    textStyle: TextStyle = LocalTextStyle.current,
+    textStyle: TextStyle = MaterialTheme.typography.titleLarge,
     label: @Composable (() -> Unit)? = null,
     placeholder: @Composable (() -> Unit)? = null,
     leadingIcon: @Composable (() -> Unit)? = null,
     trailingIcon: @Composable (() -> Unit)? = null,
     supportingText: @Composable (() -> Unit)? = null,
     isError: Boolean = false,
+    errorDescription: String? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     singleLine: Boolean = true,
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
-    shape: Shape = OutlinedTextFieldDefaults.shape,
-    colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() }
 ) {
     val latestValue by rememberUpdatedState(value)
@@ -1468,7 +1450,7 @@ fun SelectAllNumericOutlinedTextField(
         }
     }
 
-    OutlinedTextField(
+    NumericEditor(
         value = syncedTfv,
         onValueChange = { incoming ->
             val resolved = if (
@@ -1584,12 +1566,11 @@ fun SelectAllNumericOutlinedTextField(
         trailingIcon = trailingIcon,
         supportingText = supportingText,
         isError = isError,
+        errorDescription = errorDescription,
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
         singleLine = singleLine,
         maxLines = maxLines,
-        shape = shape,
-        colors = colors,
         interactionSource = interactionSource
     )
 }

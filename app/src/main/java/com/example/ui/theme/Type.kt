@@ -44,8 +44,8 @@ val Typography = Typography(
     displayLarge = TextStyle(
         fontFamily = DefaultAppFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 28.sp,
-        lineHeight = 36.sp,
+        fontSize = 32.sp,
+        lineHeight = 42.sp,
         fontFeatureSettings = TabularNumsFeature
     ),
     displayMedium = TextStyle(
@@ -58,8 +58,8 @@ val Typography = Typography(
     headlineLarge = TextStyle(
         fontFamily = DefaultAppFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 22.sp,
-        lineHeight = 28.sp,
+        fontSize = 24.sp,
+        lineHeight = 34.sp,
         fontFeatureSettings = TabularNumsFeature
     ),
     headlineMedium = TextStyle(
@@ -79,8 +79,8 @@ val Typography = Typography(
     titleLarge = TextStyle(
         fontFamily = DefaultAppFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 18.sp,
-        lineHeight = 26.sp,
+        fontSize = 19.sp,
+        lineHeight = 28.sp,
         fontFeatureSettings = TabularNumsFeature
     ),
     titleMedium = TextStyle(
@@ -93,8 +93,8 @@ val Typography = Typography(
     titleSmall = TextStyle(
         fontFamily = DefaultAppFontFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 22.sp,
+        fontSize = 15.sp,
+        lineHeight = 24.sp,
         fontFeatureSettings = TabularNumsFeature
     ),
     bodyLarge = TextStyle(
@@ -107,15 +107,15 @@ val Typography = Typography(
     bodyMedium = TextStyle(
         fontFamily = DefaultAppFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
+        fontSize = 16.sp,
+        lineHeight = 25.sp,
         fontFeatureSettings = TabularNumsFeature
     ),
     bodySmall = TextStyle(
         fontFamily = DefaultAppFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 18.sp,
+        fontSize = 14.sp,
+        lineHeight = 22.sp,
         fontFeatureSettings = TabularNumsFeature
     ),
     labelLarge = TextStyle(
@@ -128,15 +128,15 @@ val Typography = Typography(
     labelMedium = TextStyle(
         fontFamily = DefaultAppFontFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
+        fontSize = 14.sp,
+        lineHeight = 21.sp,
         fontFeatureSettings = TabularNumsFeature
     ),
     labelSmall = TextStyle(
         fontFamily = DefaultAppFontFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
         fontFeatureSettings = TabularNumsFeature
     )
 )

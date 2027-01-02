@@ -1,5 +1,11 @@
 package com.example.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.example.ui.components.TraderDialog
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.TraderField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,7 +29,7 @@ import com.example.model.AppLanguage
 import com.example.model.BasketItem
 import com.example.model.InvoiceRecord
 import com.example.model.WesternFormatters
-import com.example.ui.components.SelectAllNumericOutlinedTextField
+import com.example.ui.components.SelectAllNumericField
 import com.example.ui.components.StitchBidiUtils
 import java.math.BigDecimal
 import kotlinx.coroutines.CancellationException
@@ -95,10 +101,10 @@ internal fun RestrictedOfflineScreen(
         if (editing && hasBasket) leaving = action else action()
     }
     leaving?.let { action ->
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = { leaving = null },
             title = { Text(lang.tr("مغادرة البيع؟", "Leave this sale?")) },
-            text = { Text(lang.tr("ستفقد السلة الحالية فقط.", "Only this unsaved basket will be lost.")) },
+            text = { Text(modifier = Modifier.verticalScroll(rememberScrollState()), text = lang.tr("ستفقد السلة الحالية فقط.", "Only this unsaved basket will be lost.")) },
             confirmButton = { TextButton(onClick = { leaving = null; action() }) { Text(lang.tr("مغادرة", "Leave")) } },
             dismissButton = { TextButton(onClick = { leaving = null }) { Text(lang.tr("متابعة البيع", "Keep editing")) } }
         )
@@ -123,7 +129,7 @@ internal fun RestrictedOfflineScreen(
                     ), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("offline_hold_notice"))
                 }
                 item {
-                    Button(onClick = { leave(onRetry) }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    StitchPrimaryButton(onClick = { leave(onRetry) }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text(lang.tr("الاتصال والتحقّق", "Reconnect and check"))
                     }
                 }
@@ -216,7 +222,7 @@ private fun RestrictedCashSale(
             TextButton(onClick = onRetry, enabled = !busy) { Text(lang.tr("الاتصال والتحقّق", "Reconnect and check")) }
         }
         if (queue.count > 0) item {
-            OutlinedButton(onClick = { showQueue = !showQueue }, modifier = Modifier.fillMaxWidth()) {
+            StitchTonalButton(onClick = { showQueue = !showQueue }, modifier = Modifier.fillMaxWidth()) {
                 Text(lang.tr("المبيعات بانتظار التأكيد \u2066${queue.count}\u2069", "Sales awaiting confirmation ${queue.count}"))
             }
         }
@@ -228,19 +234,19 @@ private fun RestrictedCashSale(
         if (basket.isNotEmpty()) item {
             Text(lang.tr("السلة", "Basket"), style = MaterialTheme.typography.titleLarge)
             if (total != null) Text(money(total), style = MaterialTheme.typography.headlineMedium)
-            Button(onClick = { review = !review }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            StitchPrimaryButton(onClick = { review = !review }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text(if (review) lang.tr("إضافة صنف", "Add items") else lang.tr("مراجعة السلة", "Review basket"))
             }
         }
         if (!review) {
             item {
-                OutlinedTextField(value = search, onValueChange = { search = it }, singleLine = true,
+                TraderField(value = search, onValueChange = { search = it }, singleLine = true,
                     label = { Text(lang.tr("الاسم أو الكود أو الباركود", "Name, SKU or barcode")) },
                     modifier = Modifier.fillMaxWidth())
             }
             if (visible.isEmpty()) item { Text(lang.tr("لا توجد أصناف مطابقة", "No matching items")) }
             items(visible, key = { it.id }) { product ->
-                OutlinedButton(
+                StitchTonalButton(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     enabled = !busy && product.priceExact != null,
                     onClick = {
@@ -267,7 +273,7 @@ private fun RestrictedCashSale(
             items(basket, key = { it.lineId }) { line ->
                 val value = quantities[line.lineId].orEmpty()
                 Text(line.product.name(lang) + " · " + money(line.unitPriceExact))
-                SelectAllNumericOutlinedTextField(
+                SelectAllNumericField(
                     value = value, enabled = !busy, modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     onValueChange = { text ->
@@ -279,6 +285,7 @@ private fun RestrictedCashSale(
                         }
                     },
                     isError = offlineDecimal(value, cash = false) == null,
+                    errorDescription = lang.tr("أدخل كمية موجبة حتى ٦ منازل عشرية.", "Enter a positive quantity with up to six decimal places."),
                     label = { Text(lang.tr("الكمية", "Quantity")) }
                 )
                 TextButton(enabled = !busy, onClick = {
@@ -292,11 +299,12 @@ private fun RestrictedCashSale(
                 }) { Text(lang.tr("حذف الصنف", "Remove item")) }
             }
             if (payable && block == null && !busy) item {
-                SelectAllNumericOutlinedTextField(
+                SelectAllNumericField(
                     value = tender, enabled = true, modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     onValueChange = { if (it.length <= 32 && paymentBlock() == null) tender = it },
                     isError = tender.isNotEmpty() && cash == null,
+                    errorDescription = lang.tr("أدخل مبلغاً موجباً حتى منزلتين عشريتين.", "Enter a positive amount with up to two decimal places."),
                     label = { Text(lang.tr("كم استلمت؟", "Cash received")) }
                 )
             }
@@ -312,11 +320,11 @@ private fun RestrictedCashSale(
                 }
                 if (failed) Text(lang.tr("تعذّر تأكيد الحفظ. راجع المبيعات المحفوظة قبل المتابعة.",
                     "Could not verify the save. Review saved sales before continuing."), color = MaterialTheme.colorScheme.error)
-                Button(
+                StitchPrimaryButton(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     enabled = !busy && payable && block == null && cash != null && cash >= total,
                     onClick = {
-                        if (busy || total == null || cash == null || paymentBlock() != null) return@Button
+                        if (busy || total == null || cash == null || paymentBlock() != null) return@StitchPrimaryButton
                         access = null
                         val invoice = InvoiceRecord(
                             id = eventId, clientEventId = eventId, invoiceNumber = 0, timestamp = lease.issuedAt,

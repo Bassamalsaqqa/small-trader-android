@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.StitchPrimaryButton
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -72,7 +73,7 @@ internal fun BillDialog(
                                 Text(lang.tr("جارٍ تحميل تفاصيل الفاتورة…", "Loading bill details…"))
                             } else {
                                 Text(lang.tr("تعذر تحميل تفاصيل الفاتورة.", "Could not load bill details."))
-                                Button(onClick = { retry++ }) {
+                                StitchPrimaryButton(onClick = { retry++ }) {
                                     Text(lang.tr("إعادة المحاولة", "Retry"))
                                 }
                             }
@@ -87,8 +88,10 @@ internal fun BillDialog(
 
 @Composable
 private fun StatusNotice(lang: AppLanguage, status: String, close: () -> Unit) {
-    Surface(shape = MaterialTheme.shapes.large) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Surface(Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(horizontal = 16.dp), shape = MaterialTheme.shapes.large) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(lang.tr("فاتورة شراء", "Purchase bill"), style = MaterialTheme.typography.titleMedium)
             Text(lang.billStatus(status))
             TextButton(onClick = close) { Text(lang.tr("إغلاق", "Close")) }
         }

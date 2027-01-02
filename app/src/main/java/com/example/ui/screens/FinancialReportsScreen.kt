@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.theme.TraderTheme
+import androidx.compose.foundation.background
 import com.example.ui.components.AmountLine
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -140,7 +143,8 @@ fun FinancialReportsScreen(
                 }
             }
             items(accounts, key = { "account-" + it.publicId.value }) { account ->
-                Column {
+                Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.medium)
+                    .padding(14.dp)) {
                     val native = account.balanceCurrency.takeIf { account.currencyBalanceAvailable }
                     ReportLine(account.name, if (native == null) money(account.balanceBase, account.baseCurrencyCode)
                         else money(native, account.currencyCode))
@@ -157,12 +161,15 @@ fun FinancialReportsScreen(
 
 @Composable
 internal fun ReportSection(title: String, date: String? = null, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold)
-        date?.let { Text("\u2066$it\u2069", style = MaterialTheme.typography.bodyMedium) }
-        content()
-        HorizontalDivider(Modifier.padding(top = 8.dp))
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
+        Column {
+            Column(Modifier.fillMaxWidth().background(TraderTheme.palette.band).padding(14.dp)) {
+                Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold)
+                date?.let { Text("\u2066$it\u2069", style = MaterialTheme.typography.bodyMedium) }
+            }
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        }
     }
 }
 
@@ -256,7 +263,7 @@ private fun CashCount(
                 "Couldn’t identify the drawer. Refresh the report before counting."))
         }
         if (recovering || (last?.isShiftClosed != true && shift?.expectedCash != null && shift.approvedCashAccountId != null)) {
-            Button(onClick = { open(true) }, enabled = !state.isNetworkOffline && !state.isShiftCloseSubmitting,
+            StitchPrimaryButton(onClick = { open(true) }, enabled = !state.isNetworkOffline && !state.isShiftCloseSubmitting,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("open_shift_close_dialog_button")) {
                 Text(when {
                     recovering -> lang.tr("تحقّق من العدّ", "Check count")

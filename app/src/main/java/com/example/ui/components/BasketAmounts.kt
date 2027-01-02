@@ -5,6 +5,7 @@ import com.example.model.BasketItem
 import com.example.model.WesternFormatters
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.formatQuantityWithUnit
+import com.example.viewmodel.quantityWithUnitLabel
 import java.math.BigDecimal
 
 internal enum class PendingAmount {
@@ -80,6 +81,6 @@ internal fun TraderUiState.stockDeductionSummary(): String {
         val lines = language.basketLineCount(trackedCount)
         return language.tr("خصم مخزون: $lines", "Stock out: $lines")
     }
-    val quantity = WesternFormatters.formatQuantity(stockUnitsToDeductExact)
-    return language.tr("خصم مخزون: $quantity $unit", "Stock: -$quantity $unit")
+    val quantity = quantityWithUnitLabel(stockUnitsToDeductExact, unit)
+    return language.tr("خصم مخزون: $quantity", "Stock: -$quantity")
 }

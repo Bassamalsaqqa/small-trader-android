@@ -30,7 +30,7 @@ internal val TraderUiState.partialExceedsLimit: Boolean
 internal fun TraderUiState.partialSaleReview(): PartialSaleReview? {
     val customer = selectedCustomer ?: return null
     if (!hasPartialTender || customer.isWalkIn || !ServerUlid.isValid(customer.id) || !customer.isDetailLoaded ||
-        isCreditSaleBlockedByUnknownBalance || partialExceedsLimit || hasRecoveryScopeMismatch ||
+        hasRecoveryScopeMismatch ||
         hasInsufficientBasketStock || hasUnresolvedSaleTax || hasUnsupportedProductionDiscount ||
         isSubmittingSale || isActionBusy || isPaymentUnverifiedHold || isSaleQueueLocked || isResumingDraft
     ) return null

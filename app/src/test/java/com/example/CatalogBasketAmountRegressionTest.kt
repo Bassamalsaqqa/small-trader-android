@@ -52,6 +52,23 @@ class CatalogBasketAmountRegressionTest {
         compose.onNodeWithTag("qty_product_${product.id}", useUnmergedTree = true)
             .assertTextContains("2 lines", substring = true)
         compose.onNodeWithTag("dec_product_${product.id}", useUnmergedTree = true).assertIsNotEnabled()
+        compose.onNodeWithTag("catalog_add_price_${product.id}", useUnmergedTree = true)
+            .assertIsDisplayed().assertTextContains("Add at \u206640.00\u00A0₪\u2069 · ${product.unitEn}")
+    }
+
+    @Test
+    fun addPriceFollowsTheSameProductAsTheCatalogActionWhenSearchResultsOverlap() {
+        val search = product.copy(priceExact = BigDecimal("45.00"))
+        val line = BasketItem(product, BigDecimal.ONE, unitPriceExact = BigDecimal("35.00"))
+        val state = TraderUiState(language = AppLanguage.EN, products = listOf(product), basket = listOf(line),
+            searchQuery = product.barcode, productSearchQuery = product.barcode, productSearchResults = listOf(search))
+        val current = render(state)
+        val price = compose.onNodeWithTag("catalog_add_price_${product.id}", useUnmergedTree = true)
+        price.assertTextContains("40.00", substring = true)
+        compose.runOnIdle { current.value = state.copy(products = emptyList()) }
+        price.assertTextContains("45.00", substring = true)
+        compose.onNodeWithTag("product_basket_total_${product.id}", useUnmergedTree = true)
+            .assertTextContains("35.00", substring = true)
     }
 
     @Test

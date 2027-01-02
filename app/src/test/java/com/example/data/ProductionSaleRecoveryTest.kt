@@ -30,6 +30,7 @@ import com.example.model.InvoiceRecord
 import com.example.model.TraderScreen
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.partialSaleReview
+import com.example.viewmodel.partialExceedsLimit
 import com.example.viewmodel.TraderViewModel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -111,11 +112,22 @@ class ProductionSaleRecoveryTest {
                 take(server)
                 vm.assignCustomerToSale(customer)
                 assertEquals(BigDecimal("69.995000"), customer.creditLimitExact)
-                assertNull(vm.uiState.value.partialSaleReview())
+                val initial = vm.uiState.value
+                val first = requireNotNull(initial.partialSaleReview())
+                assertTrue(initial.partialExceedsLimit)
+                assertEquals(0, BigDecimal("0.005000").compareTo(
+                    first.customer.balanceExact!! + first.due - first.customer.creditLimitExact!!
+                ))
                 server.enqueue(detail("64.00", "70.000000"))
-                runBlocking { repo.getCustomerDetail(customerId).getOrThrow() }
+                val refreshed = runBlocking { repo.getCustomerDetail(customerId).getOrThrow() }
                 take(server)
-                val review = requireNotNull(await(vm) { it.partialSaleReview() != null }.partialSaleReview())
+                val updated = await(vm) { it.selectedCustomer?.creditLimitExact == BigDecimal("70.000000") }
+                val review = requireNotNull(updated.partialSaleReview())
+                assertEquals(refreshed, review.customer)
+                assertEquals(first.eventId, review.eventId)
+                assertFalse(updated.partialExceedsLimit)
+                assertEquals(0, BigDecimal("4.00").compareTo(review.cash))
+                assertEquals(0, BigDecimal("6.00").compareTo(review.due))
                 vm.completePartialSale(review)
                 await(vm) { !it.isSubmittingSale && it.checkoutErrorMessage != null }
                 assertEquals(3, server.requestCount)
@@ -134,6 +146,7 @@ class ProductionSaleRecoveryTest {
                 val stale = repo.getCustomers().single { it.id == customerId }
                 assertFalse(stale.isDetailLoaded)
                 assertNull(stale.balanceExact)
+                vm.startFreshSale()
                 server.enqueue(detail("70.00", "70.000000"))
                 vm.assignCustomerToSale(customer)
                 await(vm) { it.selectedCustomer?.balanceExact == BigDecimal("70.00") }
@@ -141,7 +154,15 @@ class ProductionSaleRecoveryTest {
                 vm.addProductToBasket(product, 1)
                 vm.selectSaleLineTax(product.id, null)
                 vm.updateCashInputText("4.00")
-                assertNull(vm.uiState.value.partialSaleReview())
+                val next = vm.uiState.value
+                val nextReview = requireNotNull(next.partialSaleReview())
+                assertTrue(next.partialExceedsLimit)
+                assertEquals(customerId, nextReview.customer.id)
+                assertEquals(BigDecimal("70.00"), nextReview.customer.balanceExact)
+                assertEquals(BigDecimal("70.000000"), nextReview.customer.creditLimitExact)
+                assertEquals(0, BigDecimal("6.00").compareTo(nextReview.due))
+                assertTrue(nextReview.eventId != review.eventId)
+                assertEquals(7, server.requestCount)
             } finally {
                 vm.viewModelScope.cancel()
                 repo.close()

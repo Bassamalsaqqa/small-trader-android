@@ -1,10 +1,13 @@
 package com.example.ui.staff
 
+import com.example.ui.components.DetailLine
+import com.example.ui.components.TraderFilter
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.TraderField
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,12 +33,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -122,30 +121,20 @@ fun StaffMfaScreen(
                     Spacer(modifier = Modifier.height(20.dp))
 
                     // Mutually exclusive mode chips
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        FilterChip(
+                    DetailLine {
+                        TraderFilter(
                             enabled = !uiState.isSubmitting,
                             selected = uiState.mfaMode == MfaMode.TOTP,
                             onClick = { onSetMfaMode(MfaMode.TOTP) },
                             label = { Text(lang.tr("رمز تطبيق المصادقة", "Authenticator Code")) },
-                            modifier = Modifier.weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("staff_mfa_chip_totp"),
-                            colors = FilterChipDefaults.filterChipColors()
+                            modifier = Modifier.testTag("staff_mfa_chip_totp"),
                         )
-                        Spacer(modifier = Modifier.size(8.dp))
-                        FilterChip(
+                        TraderFilter(
                             enabled = !uiState.isSubmitting,
                             selected = uiState.mfaMode == MfaMode.RECOVERY_CODE,
                             onClick = { onSetMfaMode(MfaMode.RECOVERY_CODE) },
                             label = { Text(lang.tr("رمز الاسترداد", "Recovery Code")) },
-                            modifier = Modifier.weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("staff_mfa_chip_recovery"),
-                            colors = FilterChipDefaults.filterChipColors()
+                            modifier = Modifier.testTag("staff_mfa_chip_recovery"),
                         )
                     }
 
@@ -174,7 +163,7 @@ fun StaffMfaScreen(
 
                     // Mutually Exclusive Code Field
                     if (uiState.mfaMode == MfaMode.TOTP) {
-                        OutlinedTextField(
+                        TraderField(
                             value = codeInput,
                             onValueChange = { if (it.length <= 8) codeInput = it },
                             modifier = Modifier
@@ -202,7 +191,7 @@ fun StaffMfaScreen(
                             enabled = !uiState.isSubmitting
                         )
                     } else {
-                        OutlinedTextField(
+                        TraderField(
                             value = codeInput,
                             onValueChange = { if (it.length <= 32) codeInput = it },
                             modifier = Modifier
@@ -267,7 +256,7 @@ fun StaffMfaScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     // Back to Sign-in Button (min 48dp)
-                    OutlinedButton(
+                    StitchTonalButton(
                         onClick = {
                             codeInput = ""
                             onBackToSignIn()

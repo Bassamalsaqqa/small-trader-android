@@ -2170,9 +2170,7 @@ class TraderViewModel(
         if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
         if (count <= BigDecimal.ZERO) return
         _uiState.update { state ->
-            val productInCatalog = state.products.firstOrNull { it.id == product.id }
-                ?: state.productSearchResults?.firstOrNull { it.id == product.id }
-                ?: product
+            val productInCatalog = state.catalogProductForAddition(product)
             if (!state.currentSession.isDemoSession && productInCatalog.priceExact == null) {
                 return@update state.copy(
                     lastScannedBannerAr = "حدد سعر البيع للصنف قبل إضافته: ${productInCatalog.nameAr}",
@@ -2521,9 +2519,7 @@ class TraderViewModel(
 
     private fun applyScan(product: Product) {
         val currentState = _uiState.value
-        val productInCatalog = currentState.products.firstOrNull { it.id == product.id }
-            ?: currentState.productSearchResults?.firstOrNull { it.id == product.id }
-            ?: product
+        val productInCatalog = currentState.catalogProductForAddition(product)
         val demandBefore = currentState.basketBaseDemandExact(productInCatalog.id)
         addProductToBasket(productInCatalog, 1)
         val afterState = _uiState.value
@@ -2958,25 +2954,6 @@ class TraderViewModel(
             failCheckoutValidation(
                 ar = "البيع على الحساب يتطلب تحديد حساب زبون مسجل أولاً",
                 en = "Credit sale requires selecting a registered customer account first"
-            )
-            return
-        }
-
-        // Safeguard 3: Credit sale blocked if customer has a configured credit limit but balance is unknown
-        if (asCreditDebt && state.selectedCustomer?.creditLimitExact != null && !state.isCustomerBalanceKnown) {
-            failCheckoutValidation(
-                ar = "البيع الآجل غير متاح لأن رصيد الزبون الحالي غير معروف للتحقق من سقف الائتمان",
-                en = "Credit sale blocked because customer balance is unknown to verify credit limit"
-            )
-            return
-        }
-
-        // Safeguard 4: Credit sale blocked if credit would exceed limit
-        if (asCreditDebt && state.wouldCreditExceedCustomerLimit) {
-            val excess = StitchBidiUtils.formatHumanMoney2dp(state.creditCeilingExcessExact, currency, state.language)
-            failCheckoutValidation(
-                ar = "متوقف لتجاوز سقف الدين بمقدار $excess",
-                en = "Credit blocked: Over limit by $excess"
             )
             return
         }
@@ -6155,7 +6132,7 @@ class TraderViewModel(
         name: String,
         phone: String,
         address: String,
-        creditLimitIls: Double = 1000.0,
+        creditLimitIls: Double? = null,
         onComplete: (Boolean) -> Unit = {}
     ): Boolean {
         return updateCustomer(
@@ -6165,8 +6142,8 @@ class TraderViewModel(
             address = address,
             updatePhone = true,
             updateAddress = true,
-            updateCreditLimit = true,
-            creditLimit = BigDecimal.valueOf(creditLimitIls),
+            updateCreditLimit = creditLimitIls != null,
+            creditLimit = creditLimitIls?.let { BigDecimal.valueOf(it) },
             onComplete = onComplete
         )
     }
@@ -6409,7 +6386,7 @@ class TraderViewModel(
         if (liveStatement == null) {
             val limitDisplay = customer.creditLimitExact?.let { StitchBidiUtils.formatHumanMoney2dp(it, currency, lang) }
                 ?: lang.tr("غير محدد", "Not set")
-            sb.appendLine("${lang.tr("سقف الائتمان", "Credit Limit")}: $limitDisplay")
+            sb.appendLine("${lang.tr("تنبيه الدين", "Debt alert")}: $limitDisplay")
         }
 
         if (liveStatement != null) {
@@ -6427,7 +6404,7 @@ class TraderViewModel(
                     val closingBal = summary.closingBalance
                     val closingDisplay = when {
                         closingBal > BigDecimal.ZERO -> lang.tr(
-                            "ذمة مستحقة للمتجر: ${StitchBidiUtils.formatHumanMoney2dp(closingBal, currCode, lang)}",
+                            "على الزبون: ${StitchBidiUtils.formatHumanMoney2dp(closingBal, currCode, lang)}",
                             "Balance Due to Store: ${StitchBidiUtils.formatHumanMoney2dp(closingBal, currCode, lang)}"
                         )
                         closingBal < BigDecimal.ZERO -> lang.tr(
@@ -6474,7 +6451,7 @@ class TraderViewModel(
         val balStr = when {
             balExact == null -> lang.tr("غير متاح (يتطلب تحديث كشف الحساب)", "Unavailable (statement refresh required)")
             balExact > BigDecimal.ZERO -> lang.tr(
-                "ذمة مستحقة للمتجر: ${StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)}",
+                "على الزبون: ${StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)}",
                 "Balance Due to Store: ${StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)}"
             )
             balExact < BigDecimal.ZERO -> lang.tr(
@@ -6486,7 +6463,7 @@ class TraderViewModel(
                 "Settled Account (${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)})"
             )
         }
-        sb.appendLine("${lang.tr("الرصيد الحالي", "Current Balance")}: $balStr")
+        sb.appendLine(if (balExact == null) "${lang.tr("الرصيد الحالي", "Current Balance")}: $balStr" else balStr)
         if (!state.currentSession.isDemoSession) {
             sb.appendLine(
                 lang.tr(
@@ -6508,6 +6485,13 @@ class TraderViewModel(
                     "إجمالي ${StitchBidiUtils.formatHumanMoney2dp(tx.debitExact, txCurr, lang)} / مدفوع ${StitchBidiUtils.formatHumanMoney2dp(tx.creditExact, txCurr, lang)} / متبقي +${StitchBidiUtils.formatHumanMoney2dp(netDebit, txCurr, lang)}",
                     "Total ${StitchBidiUtils.formatHumanMoney2dp(tx.debitExact, txCurr, lang)} / Paid ${StitchBidiUtils.formatHumanMoney2dp(tx.creditExact, txCurr, lang)} / Rem +${StitchBidiUtils.formatHumanMoney2dp(netDebit, txCurr, lang)}"
                 )
+            } else if (tx.debitExact > BigDecimal.ZERO && tx.creditExact > BigDecimal.ZERO) {
+                val debit = StitchBidiUtils.formatHumanMoney2dp(tx.debitExact, txCurr, lang)
+                val credit = StitchBidiUtils.formatHumanMoney2dp(tx.creditExact, txCurr, lang)
+                val effect = if (tx.debitExact.compareTo(tx.creditExact) == 0) {
+                    lang.tr(" (دون تغيير في الرصيد)", " (balance unchanged)")
+                } else ""
+                "+$debit / -$credit$effect"
             } else {
                 StitchBidiUtils.formatHumanMoney2dp(tx.debitExact, txCurr, lang)
             }

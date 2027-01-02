@@ -672,7 +672,7 @@ class EverydayUsabilityFixesRegressionTest {
         composeTestRule.onNodeWithText("\u206650.00 JOD\u2069").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("\u206622.50 JOD\u2069").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("\u206612.50 JOD\u2069 + \u206610.00 JOD\u2069").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("Within safe credit ceiling (\u206627.50 JOD\u2069 available)").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Until alert: \u206627.50 JOD\u2069").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText(
             "Full amount (\u206610.00 JOD\u2069) will be debited to customer account. Cash received: \u20660.00 JOD\u2069."
         ).performScrollTo().assertIsDisplayed()

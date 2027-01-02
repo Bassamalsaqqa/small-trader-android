@@ -35,4 +35,10 @@ jobs:
           "${ANDROID_HOME:?}/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36.1' 'build-tools;36.0.0'
           python -m pip install --no-cache-dir -r tools/requirements-validator.txt
       - name: Check contract, test, lint and shrink without release signing
+        # Gradle 9.3.1 retries transient repository responses (including 429).
+        # Keep the same repositories and run the test, lint and shrink gates once.
+        env:
+          GRADLE_OPTS: >-
+            -Dorg.gradle.internal.repository.max.tentatives=5
+            -Dorg.gradle.internal.repository.initial.backoff=5000
         run: bash tools/verify-android.sh

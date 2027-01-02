@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performTextClearance
@@ -679,7 +680,8 @@ class MerchantPurchaseAccountingRegressionTest {
             }
         }
         fun node(tag: String) = composeTestRule.onNodeWithTag(tag)
-        node("chip_product_${product.id}").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("purchase_bill_product_choices").performScrollTo().assertIsDisplayed()
+        node("chip_product_${product.id}").performScrollTo().assertIsDisplayed().performClick()
         fun enter(tag: String, text: String) {
             node(tag).performScrollTo().performTextClearance()
             node(tag).performTextInput(text)
@@ -742,7 +744,8 @@ class MerchantPurchaseAccountingRegressionTest {
         composeTestRule.onNodeWithTag("purchase_bill_summary_input").performTextInput("توريد زيت زيتون دفعتين بسعرين مختلفين")
 
         // 2. Select SKU "p_olive_oil" and add First Line: 2 units @ ₪10.0
-        composeTestRule.onNodeWithTag("chip_product_${trackedProduct.id}").performClick()
+        composeTestRule.onNodeWithTag("purchase_bill_product_choices").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chip_product_${trackedProduct.id}").performScrollTo().assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("purchase_bill_unit_cost_input").performTextClearance()
@@ -765,7 +768,8 @@ class MerchantPurchaseAccountingRegressionTest {
         composeTestRule.waitForIdle()
 
         // 3. Select same SKU "p_olive_oil" again and add Second Line: 1 unit @ ₪20.0
-        composeTestRule.onNodeWithTag("chip_product_${trackedProduct.id}").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("purchase_bill_product_choices").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chip_product_${trackedProduct.id}").performScrollTo().assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("purchase_bill_linked_qty_input").performTextClearance()
@@ -1003,7 +1007,8 @@ class MerchantPurchaseAccountingRegressionTest {
 
         // Select a product, enter qty 2, unit cost 25.0, add line
         val prod = state.products.first { p -> p.isStockTracked }
-        composeTestRule.onNodeWithTag("chip_product_${prod.id}").performClick()
+        composeTestRule.onNodeWithTag("purchase_bill_product_choices").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chip_product_${prod.id}").performScrollTo().assertIsDisplayed().performClick()
         composeTestRule.onNodeWithTag("purchase_bill_linked_qty_input").performTextClearance()
         composeTestRule.onNodeWithTag("purchase_bill_linked_qty_input").performTextInput("2")
         composeTestRule.onNodeWithTag("purchase_bill_unit_cost_input").performTextClearance()
@@ -1072,7 +1077,8 @@ class MerchantPurchaseAccountingRegressionTest {
 
         // Add Line 1: 2x Olive oil @ 12.50
         val oil = state.products.first { p -> p.id == "p_olive_oil" }
-        composeTestRule.onNodeWithTag("chip_product_${oil.id}").performClick()
+        composeTestRule.onNodeWithTag("purchase_bill_product_choices").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chip_product_${oil.id}").performScrollTo().assertIsDisplayed().performClick()
         composeTestRule.onNodeWithTag("purchase_bill_linked_qty_input").performTextClearance()
         composeTestRule.onNodeWithTag("purchase_bill_linked_qty_input").performTextInput("2")
         composeTestRule.onNodeWithTag("purchase_bill_unit_cost_input").performTextClearance()
@@ -1082,7 +1088,8 @@ class MerchantPurchaseAccountingRegressionTest {
 
         // Add Line 2: 4x Zaatar @ 5.00
         val zaatar = state.products.first { p -> p.id == "p_zaatar_jenin" }
-        composeTestRule.onNodeWithTag("chip_product_${zaatar.id}").performClick()
+        composeTestRule.onNodeWithTag("purchase_bill_product_choices").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chip_product_${zaatar.id}").performScrollTo().assertIsDisplayed().performClick()
         composeTestRule.onNodeWithTag("purchase_bill_linked_qty_input").performTextClearance()
         composeTestRule.onNodeWithTag("purchase_bill_linked_qty_input").performTextInput("4")
         composeTestRule.onNodeWithTag("purchase_bill_unit_cost_input").performTextClearance()
@@ -1301,6 +1308,7 @@ class MerchantPurchaseAccountingRegressionTest {
         }
 
         // 1. Open the bill, then the GRN dialog.
+        composeTestRule.onNodeWithTag("supplier_ledger").performScrollToKey(bill.id)
         composeTestRule.onNodeWithTag("open_bill_${bill.id}").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("receive_goods_button").performClick()
         composeTestRule.waitForIdle()

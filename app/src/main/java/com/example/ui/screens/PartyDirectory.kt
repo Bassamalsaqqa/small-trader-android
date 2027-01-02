@@ -1,12 +1,18 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderFilter
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.SearchPaper
+import com.example.ui.components.TraderField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
@@ -19,16 +25,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.PartySearch
 import com.example.model.AppLanguage
 import com.example.model.WesternFormatters
 import com.example.ui.components.StitchBidiUtils
+import com.example.ui.components.StitchBadge
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.TraderUiState
@@ -45,8 +54,78 @@ internal data class DirectoryContact<T>(
     val aliases: List<String?>
 )
 
-internal fun partyReference(id: String, code: String?, phone: String? = null): String = listOfNotNull(
-    "\u2066${code?.takeIf { it.isNotBlank() } ?: "#${id.takeLast(6)}"}\u2069",
+/** Keep the account reference visible while long names and addresses scroll with the ledger. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PartyReferenceBar(
+    reference: String, phone: String?, lang: AppLanguage, onBack: (() -> Unit)?
+) {
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) {
+                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, lang.tr("رجوع", "Back"), tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                val style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = MonoFontFamily, fontWeight = FontWeight.SemiBold, textDirection = TextDirection.Ltr
+                )
+                Text(reference, Modifier.testTag("party_reference"), style = style)
+                if (!phone.isNullOrBlank()) {
+                    Text(phone, Modifier.testTag("party_phone"), style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PartyIdentity(name: String, detail: String) {
+    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(12.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (detail.isNotBlank() && detail != name) {
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PartyLedgerHeading(title: String, count: String?) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = title,
+            modifier = Modifier.semantics { heading() },
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        if (count != null) StitchBadge(count, shape = RoundedCornerShape(6.dp))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PartyActions(content: @Composable RowScope.() -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            maxItemsInEachRow = if (maxWidth < 272.dp * LocalDensity.current.fontScale) 1 else 2,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) { content() }
+    }
+}
+
+internal fun partyReference(id: String, code: String?, phone: String? = null, demo: Boolean = false): String = listOfNotNull(
+    "\u2066${code?.takeIf { it.isNotBlank() } ?: "#${if (demo) id else id.takeLast(6)}"}\u2069",
     phone?.takeIf { it.isNotBlank() }?.let { "\u2066${WesternFormatters.sanitizeWesternDigits(it)}\u2069" }
 ).joinToString(" · ")
 
@@ -139,24 +218,28 @@ internal fun <T> PartyDirectory(
     }
     val header: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = query, onValueChange = ::search, singleLine = true,
-                    modifier = Modifier.weight(1f).testTag("${tag}_search_input"),
-                    label = { Text(lang.tr("الاسم أو الهاتف", "Name or phone"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    leadingIcon = { Icon(Icons.Default.Search, null) },
-                    trailingIcon = if (query.isEmpty()) null else ({
-                        IconButton(onClick = { search("") }) {
-                            Icon(Icons.Default.Close, lang.tr("مسح البحث", "Clear search"))
+            SearchPaper {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TraderField(
+                        value = query, onValueChange = ::search, singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content),
+                        modifier = Modifier.weight(1f).testTag("${tag}_search_input"),
+                        label = { Text(lang.tr("الاسم أو الهاتف", "Name or phone")) },
+                        placeholder = { Text(lang.tr("ابحث", "Search")) },
+                        leadingIcon = { Icon(Icons.Default.Search, null) },
+                        trailingIcon = if (query.isEmpty()) null else ({
+                            IconButton(onClick = { search("") }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Default.Close, lang.tr("مسح البحث", "Clear search"))
+                            }
+                        }),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() })
+                    )
+                    if (onCreate != null) {
+                        FilledIconButton(onClick = onCreate, modifier = Modifier.size(48.dp).testTag("add_${tag}_button")) {
+                            Icon(Icons.Default.Add, if (customer) lang.tr("إضافة زبون", "Add customer")
+                                else lang.tr("إضافة مورد", "Add supplier"))
                         }
-                    }),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() })
-                )
-                if (onCreate != null) {
-                    FilledIconButton(onClick = onCreate, modifier = Modifier.size(48.dp).testTag("add_${tag}_button")) {
-                        Icon(Icons.Default.Add, if (customer) lang.tr("إضافة زبون", "Add customer")
-                            else lang.tr("إضافة مورد", "Add supplier"))
                     }
                 }
             }
@@ -174,7 +257,7 @@ internal fun <T> PartyDirectory(
                         BalanceGroup.CREDIT -> if (customer) lang.tr("لهم رصيد", "In credit") else lang.tr("لنا رصيد", "Prepaid")
                         BalanceGroup.SETTLED -> lang.tr("خالص", "Settled")
                     }
-                    FilterChip(
+                    TraderFilter(
                         selected = group == filter, label = { Text(label) },
                         modifier = Modifier.heightIn(min = 48.dp).testTag("${tag}_filter_$suffix"),
                         onClick = { selected = group; list.requestScrollToItem(0) }
@@ -208,14 +291,14 @@ internal fun <T> PartyDirectory(
                 }
                 if (onVerify != null) item(key = "directory:verify") {
                     val busy = if (customer) state.isCustomerPaymentSubmitting else state.isSupplierPaymentSubmitting
-                    OutlinedButton(onClick = onVerify, enabled = !busy,
+                    StitchTonalButton(onClick = onVerify, enabled = !busy,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("${tag}_verify_pending")) {
                         Text(if (busy) lang.tr("جارٍ التحقق…", "Checking…")
                             else lang.tr("تحقّق من الدفعة المعلّقة", "Verify pending payment"))
                     }
                 }
                 if (onBill != null) item(key = "directory:bill") {
-                    OutlinedButton(onClick = onBill, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    StitchTonalButton(onClick = onBill, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .testTag("record_purchase_bill_button")) {
                         Text(if (state.restrictedPurchasePending) lang.tr("الشراء السابق", "Previous purchase")
                             else lang.tr("فاتورة شراء", "New bill"))
@@ -247,7 +330,7 @@ internal fun <T> PartyDirectory(
                 }
                 if (!loading && !failed) {
                     items(rows, key = { it.id }) { contact ->
-                        ContactRow(contact, party, lang, currency, canReadBalance, onOpen, onCollect)
+                        ContactRow(contact, party, lang, currency, state.currentSession.isDemoSession, canReadBalance, onOpen, onCollect)
                     }
                     if (rows.isEmpty() && !refreshing && !refreshFailed) item(key = "directory:none") {
                         Column(Modifier.testTag("${tag}_zero_results")) {
@@ -311,6 +394,7 @@ private fun <T> ContactRow(
     party: TradeParty,
     lang: AppLanguage,
     currency: String,
+    demo: Boolean,
     canReadBalance: Boolean,
     onOpen: (T) -> Unit,
     onCollect: ((T) -> Unit)?
@@ -320,7 +404,7 @@ private fun <T> ContactRow(
     val collect = if (customer && balance != null && balance.signum() > 0) onCollect else null
     val large = LocalDensity.current.fontScale > 1.3f
     val details = listOfNotNull(
-        partyReference(contact.id, contact.code, contact.phone),
+        partyReference(contact.id, contact.code, contact.phone, demo),
         contact.detail?.takeIf(String::isNotBlank)
     ).joinToString(" · ")
     Surface(onClick = { onOpen(contact.party) }, color = MaterialTheme.colorScheme.surface,
@@ -328,10 +412,9 @@ private fun <T> ContactRow(
         modifier = Modifier.fillMaxWidth().testTag("${party.tag}_row_${contact.id}")) {
         val identity: @Composable (Modifier) -> Unit = { width ->
             Column(width, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(contact.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                    maxLines = if (large) 3 else 2, overflow = TextOverflow.Ellipsis)
+                Text(contact.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 if (details.isNotEmpty()) Text(details, style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (canReadBalance) {
                     val amount = balance?.let { StitchBidiUtils.formatHumanMoney2dp(it.abs(), currency, lang) }
                     val label = when {
@@ -343,7 +426,7 @@ private fun <T> ContactRow(
                         else -> lang.tr("لنا رصيد مقدم $amount", "Store advance $amount")
                     }
                     val tone = when (balance?.signum()) {
-                        1 -> TraderTheme.financial.debit
+                        1 -> if (customer) TraderTheme.financial.debit else TraderTheme.financial.warning
                         -1 -> TraderTheme.financial.income
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
@@ -352,7 +435,7 @@ private fun <T> ContactRow(
             }
         }
         val action: @Composable () -> Unit = {
-            if (collect != null) OutlinedButton(onClick = { collect(contact.party) },
+            if (collect != null) StitchTonalButton(onClick = { collect(contact.party) },
                 modifier = Modifier.heightIn(min = 48.dp).testTag("quick_collect_${contact.id}")) {
                 Text(lang.tr("قبض دفعة", "Collect"))
             }

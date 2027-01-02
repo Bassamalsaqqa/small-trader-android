@@ -1,9 +1,24 @@
 package com.example.ui.screens
 
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Timelapse
+import com.example.R
+import com.example.ui.theme.TraderTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -15,6 +30,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.mobile.merchantread.MerchantReadAdapter
@@ -56,11 +72,13 @@ fun HomeScreen(
     val activeBasket = state.basket.isNotEmpty()
     val status = state.readStatus[TraderScreen.HOME]
     val live = if (demo || status == ReadStatus.LOADING || status == ReadStatus.FAILED) null else state.liveHomeMetrics
-    val recent = remember(live, state.invoices, session) {
+    val invoiceMetrics = live?.takeIf { session.canReadInvoices() && !state.invoiceAccessDenied }
+    val recent = remember(invoiceMetrics, state.invoices, session) {
         when {
             !session.canReadInvoices() -> emptyList()
-            demo -> state.invoices.sortedByDescending { it.timestamp }.take(2)
-            else -> live?.recentInvoices.orEmpty().take(2).map { MerchantReadAdapter.toDomainInvoiceRecord(it) }
+            // Preserve posting order for demo sales recorded in the same minute.
+            demo -> state.invoices.take(2)
+            else -> invoiceMetrics?.recentInvoices.orEmpty().take(2).map { MerchantReadAdapter.toDomainInvoiceRecord(it) }
         }
     }
 
@@ -70,7 +88,7 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (!sale && session.canRecordPurchase()) item("buy") {
-            Button(onClick = onOpenPurchase, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            StitchPrimaryButton(onClick = onOpenPurchase, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
                 .testTag("home_purchase_button")) { Text(lang.tr("فاتورة شراء", "Purchase invoice")) }
         }
         if (!sale && !demo && !session.canRecordPurchase()) item("role") {
@@ -82,14 +100,28 @@ fun HomeScreen(
                 session.canManageExpenses() -> lang.tr("المصروفات", "Expenses") to onNavigateToExpenses
                 else -> null
             }
-            if (job != null) Button(onClick = job.second,
+            if (job != null) StitchPrimaryButton(onClick = job.second,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("home_role_action")) {
                 Text(job.first, style = MaterialTheme.typography.titleMedium)
             }
         }
         if (sale) item("sale") {
-            if (activeBasket) {
-                Button(onClick = onReviewBasket, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp)
+            val canPurchase = session.canRecordPurchase()
+            val sideBySide = canPurchase && !activeBasket && LocalDensity.current.fontScale <= 1.15f
+            val purchaseAction: @Composable (Modifier) -> Unit = { size ->
+                StitchTonalButton(onClick = onOpenPurchase, modifier = size.heightIn(min = 52.dp)
+                    .testTag("home_purchase_button")) { Text(lang.tr("فاتورة شراء", "Purchase invoice")) }
+            }
+            if (sideBySide) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StitchPrimaryButton(onClick = onStartNewSale, modifier = Modifier.weight(1f).heightIn(min = 52.dp)
+                        .testTag("hero_new_sale_button")) {
+                        Text(lang.tr("بيع جديد", "New sale"), fontWeight = FontWeight.Bold)
+                    }
+                    purchaseAction(Modifier.weight(1f))
+                }
+            } else if (activeBasket) {
+                StitchPrimaryButton(onClick = onReviewBasket, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp)
                     .testTag("home_resume_review_button"), shape = MaterialTheme.shapes.medium) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         val count = state.basket.basketSummary(lang)
@@ -99,18 +131,22 @@ fun HomeScreen(
                     }
                 }
             } else {
-                Button(onClick = onStartNewSale, shape = MaterialTheme.shapes.medium,
+                StitchPrimaryButton(onClick = onStartNewSale, shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("hero_new_sale_button")) {
                     Text(lang.tr("بيع جديد", "New sale"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
             }
+            if (canPurchase && !sideBySide) {
+                Spacer(Modifier.height(8.dp))
+                purchaseAction(Modifier.fillMaxWidth())
+            }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onOpenScanner, modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                StitchTonalButton(onClick = onOpenScanner, modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     .testTag("hero_scan_barcode_button"), contentPadding = PaddingValues(8.dp)) {
                     Text(lang.tr("إدخال باركود", "Enter barcode"))
                 }
                 if (demo || session.canEditProducts() && !state.isNetworkOffline) {
-                    OutlinedButton(onClick = onOpenCustomItem, modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    StitchTonalButton(onClick = onOpenCustomItem, modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         .testTag(if (demo) "home_quick_custom_item_button" else "home_create_product_button"),
                         contentPadding = PaddingValues(8.dp)) {
                         Text(if (demo) lang.tr("صنف سريع", "Quick item") else lang.tr("إضافة صنف", "Add product"))
@@ -126,38 +162,37 @@ fun HomeScreen(
             }
         }
         if (session.canViewReports()) item("today") {
-            Surface(shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Surface(color = TraderTheme.palette.canvas, modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(if (demo) 10.dp else 4.dp)) {
                     TodayHeader(lang.tr("اليوم", "Today"), if (demo) state.todayDate else live?.today)
                     if (demo || (live != null && !state.reportAccessDenied)) {
                         var expanded by rememberSaveable(session.id) { mutableStateOf(false) }
                         val currency = live?.businessInfo?.defaultCurrency
-                        val sales = if (demo) WesternFormatters.formatIls(state.todaySalesTotalIls)
-                            else live?.salesTodayTotal?.takeIf { session.canReadInvoices() }
+                        val sales = if (demo) com.example.ui.components.StitchBidiUtils.formatIls(state.todaySalesTotalIls)
+                            else invoiceMetrics?.salesTodayTotal
                                 ?.let { WesternFormatters.formatReceiptMoneyBidi(it, currency, lang) }
-                        val count = if (demo) state.todayInvoiceCount else live?.salesTodayCount?.takeIf { session.canReadInvoices() }
-                        Text(lang.tr("إجمالي فواتير البيع قبل المرتجعات", "Sales invoices before returns"),
-                            style = MaterialTheme.typography.bodyMedium)
-                        Text(sales ?: "—", Modifier.testTag("home_sales_total"), style = MaterialTheme.typography.headlineLarge,
-                            fontWeight = FontWeight.Bold)
-                        if (count != null) Text(lang.tr("عدد الفواتير \u2066$count\u2069", "$count invoices"))
+                        val count = if (demo) state.todayInvoiceCount else invoiceMetrics?.salesTodayCount
+                        SalesMetric(lang, sales, count)
                         if (expanded) {
-                            HorizontalDivider()
                             if (demo) {
-                                AmountLine(lang.tr("مبيعات نقدية", "Cash sales"), WesternFormatters.formatIls(state.shiftCashSalesIls))
-                                AmountLine(lang.tr("مبيعات آجلة", "Credit sales"), WesternFormatters.formatIls(state.shiftCreditSalesIls))
+                                HorizontalDivider()
+                                AmountLine(lang.tr("مبيعات نقدية", "Cash sales"), com.example.ui.components.StitchBidiUtils.formatIls(state.shiftCashSalesIls))
+                                AmountLine(lang.tr("مبيعات آجلة", "Credit sales"), com.example.ui.components.StitchBidiUtils.formatIls(state.shiftCreditSalesIls))
                             } else {
+                                Text(lang.tr("الأرصدة الحالية", "Current balances"), Modifier.semantics { heading() },
+                                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                val receivable = live?.totalReceivables?.takeIf { "customers.view" in session.permissions.orEmpty() }
+                                val payable = live?.totalPayables?.takeIf { session.canReadVendorBalances() }
+                                BalanceMetrics(lang, payable?.let { WesternFormatters.formatReceiptMoneyBidi(it, currency, lang) },
+                                    receivable?.let { WesternFormatters.formatReceiptMoneyBidi(it, currency, lang) })
                                 val canViewCash = "money.cash.view" in session.permissions.orEmpty()
-                                val dues = live?.totalReceivables?.takeIf { "customers.view" in session.permissions.orEmpty() }
                                 if (canViewCash) {
                                     val cash = live?.cashInDrawer
                                     if (cash == null) Text(lang.tr("الرصيد النقدي غير متاح.", "Cash balance unavailable."))
                                     else AmountLine(lang.tr("الرصيد النقدي", "Cash balance"),
                                         WesternFormatters.formatReceiptMoneyBidi(cash, currency, lang))
                                 }
-                                if (dues != null) AmountLine(lang.tr("على الزبائن", "Customers owe"),
-                                    WesternFormatters.formatReceiptMoneyBidi(dues, currency, lang))
-                                if (!canViewCash && dues == null) Text(lang.tr("لا توجد أرصدة متاحة للعرض.", "Balances unavailable."))
+                                if (!canViewCash && receivable == null && payable == null) Text(lang.tr("لا تتوفر أرصدة.", "Balances unavailable."))
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -166,21 +201,17 @@ fun HomeScreen(
                                 Text(if (expanded) lang.tr("أقل", "Less") else lang.tr("التفاصيل", "Details"),
                                     Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                             }
-                            OutlinedButton(onClick = onNavigateToReports, modifier = Modifier.weight(1.3f).heightIn(min = 48.dp)
+                            StitchTonalButton(onClick = onNavigateToReports, modifier = Modifier.weight(1.3f).heightIn(min = 48.dp)
                                 .testTag("home_reports_button"), contentPadding = PaddingValues(8.dp)) {
                                 Text(lang.tr("التقارير", "Reports"), Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                             }
                         }
                     } else {
-                        OutlinedButton(onClick = onNavigateToReports, modifier = Modifier.fillMaxWidth()
+                        StitchTonalButton(onClick = onNavigateToReports, modifier = Modifier.fillMaxWidth()
                             .heightIn(min = 48.dp).testTag("home_reports_button")) { Text(lang.tr("التقارير", "Reports")) }
                     }
                 }
             }
-        }
-        if (sale && session.canRecordPurchase()) item("purchase") {
-            OutlinedButton(onClick = onOpenPurchase, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .testTag("home_purchase_button")) { Text(lang.tr("فاتورة شراء", "Purchase invoice")) }
         }
         val low = live?.lowStockCount?.takeIf { "inventory.stock.view" in session.permissions.orEmpty() }
         if (low != null && low > 0) item("low") {
@@ -203,14 +234,15 @@ fun HomeScreen(
                 }
                 if (recent.isEmpty()) {
                     when {
-                        demo || live != null -> Text(lang.tr("لا توجد فواتير بعد.", "No invoices yet."))
+                        demo -> Text(lang.tr("لا توجد فواتير بعد.", "No invoices yet."))
+                        invoiceMetrics?.salesTodayCount == 0 && invoiceMetrics.salesTodayTotal?.signum() == 0 ->
+                            Text(lang.tr("لا توجد فواتير حديثة.", "No recent invoices."))
                         status != ReadStatus.LOADING -> Text(lang.tr("تعذّر عرض آخر الفواتير.", "Recent invoices unavailable."))
                     }
                 }
             }
-            items(recent, key = { it.id }) { row ->
-                RecentInvoiceRow(row, lang, onClick = { onOpenInvoice(row) }, demo = demo)
-                HorizontalDivider()
+            itemsIndexed(recent, key = { _, row -> row.id }) { index, row ->
+                RecentInvoiceRow(row, lang, onClick = { onOpenInvoice(row) }, demo = demo, alternate = index % 2 == 1)
             }
         }
         if (!sale && !session.canViewReports() && !session.canReadInvoices() && !session.canRecordPurchase()) {
@@ -252,7 +284,10 @@ private fun TodayHeader(title: String, date: String?) {
 }
 
 @Composable
-internal fun RecentInvoiceRow(invoice: InvoiceRecord, lang: AppLanguage, onClick: () -> Unit, demo: Boolean = true) {
+internal fun RecentInvoiceRow(
+    invoice: InvoiceRecord, lang: AppLanguage, onClick: () -> Unit, demo: Boolean = true,
+    modifier: Modifier = Modifier, alternate: Boolean = false
+) {
     val amounts = resolveReceiptAmounts(invoice, null)
     val status = amounts.unissuedLabel(lang)
         ?: saleDeliveryLabel(lang, invoice.outboxStatus, invoice.localReceiptNumber != null)
@@ -269,20 +304,103 @@ internal fun RecentInvoiceRow(invoice: InvoiceRecord, lang: AppLanguage, onClick
     val reference = invoice.documentReference(lang, demo)
     val date = displayDocumentDate(invoice.timestamp)
     Column(
-        Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(role = Role.Button, onClick = onClick)
-            .padding(vertical = 10.dp).testTag("recent_invoice_${invoice.invoiceNumber}"),
+        modifier.fillMaxWidth().background(if (alternate) TraderTheme.palette.rowAlt else TraderTheme.palette.paper,
+            MaterialTheme.shapes.medium).heightIn(min = 64.dp).clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp).testTag("recent_invoice_${invoice.invoiceNumber}"),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         AmountLine(invoice.customerNote.ifBlank { reference }, money(invoice.netTotalExact))
         val info = listOfNotNull(reference.takeIf { invoice.customerNote.isNotBlank() }, date.takeIf { it.isNotBlank() })
         if (info.isNotEmpty()) Text(info.joinToString(" · ") { "\u2066$it\u2069" }, style = MaterialTheme.typography.bodyMedium)
-        Text(status, style = MaterialTheme.typography.bodyMedium)
-        if (amounts.documentLifecycle == ReceiptDocumentLifecycle.POSTED || demo && invoice.outboxStatus == null && amounts.canIssueDocument) {
+        val p = TraderTheme.palette
+        val issued = amounts.documentLifecycle == ReceiptDocumentLifecycle.POSTED ||
+            demo && invoice.outboxStatus == null && amounts.canIssueDocument
+        val (background, foreground, icon) = when {
+            !issued || invoice.outboxStatus != null || amounts.isVoid -> Triple(p.tray, p.secondary, null)
+            amounts.isPartial -> Triple(p.partial, p.onPartial, Icons.Default.Timelapse)
+            amounts.isPaidInFull -> Triple(p.paid, p.onPaid, Icons.Default.CheckCircle)
+            else -> Triple(p.unpaid, p.onUnpaid, Icons.Default.Schedule)
+        }
+        Surface(color = background, contentColor = foreground, shape = MaterialTheme.shapes.small) {
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (icon != null) Icon(icon, null, Modifier.size(16.dp))
+                Text(status, style = MaterialTheme.typography.labelLarge)
+            }
+        }
+        if (issued) {
             if (!amounts.isVoid && (amounts.isPartial || amounts.hasReturns || amounts.remainingDueExact.signum() > 0)) {
                 if (amounts.paidExact.signum() > 0) AmountLine(lang.tr("المسدّد", "Paid"), money(amounts.paidExact))
                 if (amounts.hasReturns) AmountLine(lang.tr("المرتجع", "Returned"), money(requireNotNull(amounts.returnedExact)))
                 if (amounts.remainingDueExact.signum() > 0) AmountLine(lang.tr("المتبقي", "Due"), money(amounts.remainingDueExact))
             }
+        }
+    }
+}
+
+@Composable
+private fun SalesMetric(lang: AppLanguage, sales: String?, count: Int?) {
+    val p = TraderTheme.palette
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    Surface(shape = MaterialTheme.shapes.medium, color = p.sales, contentColor = p.onSales) {
+        BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 136.dp)) {
+            val amount = sales ?: "—"
+            val amountStyle = MaterialTheme.typography.displayLarge.copy(fontWeight = FontWeight.Bold)
+            val measurer = rememberTextMeasurer()
+            val textFraction = 0.65f
+            val available = with(LocalDensity.current) { (maxWidth * textFraction - 32.dp).toPx() }
+            val illustrated = maxWidth >= 280.dp && LocalDensity.current.fontScale <= 1.15f &&
+                measurer.measure(amount, style = amountStyle, softWrap = false).size.width <= available
+            if (illustrated) {
+                val width = maxWidth * 0.44f
+                val fade = listOf(p.sales, p.sales.copy(alpha = 0f))
+                Box(Modifier.align(Alignment.BottomEnd).width(width).aspectRatio(216f / 168f)) {
+                    Image(painterResource(R.drawable.trader_shop), null,
+                        Modifier.fillMaxSize().scale(if (rtl) 1f else -1f, 1f))
+                    Box(Modifier.matchParentSize().background(Brush.horizontalGradient(if (rtl) fade.reversed() else fade)))
+                }
+            }
+            Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(if (illustrated) textFraction else 1f).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(lang.tr("إجمالي فواتير البيع قبل المرتجعات", "Sales invoices before returns"),
+                    style = MaterialTheme.typography.titleSmall)
+                Text(amount, Modifier.testTag("home_sales_total"), style = amountStyle)
+                if (count != null) Text(lang.tr("عدد الفواتير \u2066$count\u2069", "$count invoices"),
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+/** These are all-date balances. The mobile contract has no period purchase total. */
+@Composable
+private fun BalanceMetrics(lang: AppLanguage, payable: String?, receivable: String?) {
+    if (payable == null || receivable == null) {
+        if (payable != null) AmountLine(lang.tr("علينا للموردين", "We owe suppliers"), payable)
+        if (receivable != null) AmountLine(lang.tr("على الزبائن", "Customers owe"), receivable)
+        return
+    }
+    val p = TraderTheme.palette
+    val content: @Composable (Modifier) -> Unit = { size ->
+        Surface(size, color = p.purchases, contentColor = p.onPurchases, shape = MaterialTheme.shapes.medium) {
+            Column(Modifier.padding(12.dp)) {
+                Text(lang.tr("علينا للموردين", "We owe suppliers"), style = MaterialTheme.typography.bodySmall)
+                Text(payable, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            }
+        }
+        Surface(size, color = p.receivable, contentColor = p.onReceivable, shape = MaterialTheme.shapes.medium) {
+            Column(Modifier.padding(12.dp)) {
+                Text(lang.tr("على الزبائن", "Customers owe"), style = MaterialTheme.typography.bodySmall)
+                Text(receivable, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < 360.dp || LocalDensity.current.fontScale > 1.15f ||
+            maxOf(payable.length, receivable.length) > 12) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { content(Modifier.fillMaxWidth()) }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) { content(Modifier.weight(1f)) }
         }
     }
 }

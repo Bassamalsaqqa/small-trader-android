@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.theme.TraderTheme
+import androidx.compose.foundation.background
+import com.example.ui.components.TraderField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -10,7 +14,18 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -26,7 +41,8 @@ import com.example.data.mobile.contract.StrictJsonObject
 import com.example.model.*
 import com.example.viewmodel.PaymentFormError
 import com.example.viewmodel.paymentProblem
-import com.example.ui.components.SelectAllNumericOutlinedTextField
+import com.example.ui.components.SelectAllNumericField
+import com.example.ui.components.DocumentPreviewText
 import com.example.ui.components.StitchBidiUtils
 import java.math.BigDecimal
 import java.util.UUID
@@ -114,6 +130,8 @@ private fun PaymentDialog(
         val editable = !busy && !isRecovering
         val valid = !busy && !blocked && canSubmit && review.ready &&
             (entry.links.isEmpty() || (supportsLinks && (isRecovering || targetsError == null)))
+        // An untouched cash total follows the typed allocations, even while a bill is invalid.
+        val showProjection = valid && !isRecovering && problem == null
         val scroll = rememberScrollState()
         fun money(n: BigDecimal) = if (isRecovering) StitchBidiUtils.reviewMoney(n, currency, lang)
             else StitchBidiUtils.formatHumanMoney2dp(n, currency, lang)
@@ -135,7 +153,7 @@ private fun PaymentDialog(
             collecting -> lang.tr("قبض", "Collect")
             else -> lang.tr("دفع", "Pay")
         }
-        val submitLabel = if (review.total != null && !busy && !review.unavailable)
+        val submitLabel = if (review.total != null && !busy && review.ready)
             "$action ${money(review.total)}" else action
         fun submit() {
             if (!valid || waiting || review.total == null) return
@@ -154,25 +172,61 @@ private fun PaymentDialog(
             }
         }
 
+        fun cancelPayment() {
+            if (isSubmitting || waiting) return
+            // Cancel discards only editable input. Back and outside dismissal still resume it.
+            if (!isRecovering) {
+                edit = PaymentEntry("")
+                suggestBalance = true
+                submittedAs = null
+            }
+            onDismiss()
+        }
+
+        fun dismissPayment() {
+            if (!isSubmitting && !waiting) onDismiss()
+        }
+
         Dialog(
-            onDismissRequest = { if (!busy) onDismiss() },
+            onDismissRequest = ::dismissPayment,
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
+            val focus = LocalFocusManager.current
             Surface(
                 shape = MaterialTheme.shapes.large,
                 modifier = Modifier.imePadding().padding(horizontal = 12.dp, vertical = 8.dp)
                     .widthIn(max = 540.dp).fillMaxWidth().wrapContentHeight()
+                    .onPreviewKeyEvent { event ->
+                        if (event.key != Key.Escape) return@onPreviewKeyEvent false
+                        if (event.type == KeyEventType.KeyUp) dismissPayment()
+                        true
+                    }
             ) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                     val largeText = LocalDensity.current.fontScale > 1.3f
                     Column(
                         Modifier.weight(1f, fill = false).verticalScroll(scroll).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            Modifier.fillMaxWidth().background(TraderTheme.palette.overlayTitle, MaterialTheme.shapes.small)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             Text("$title $name", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
                             Text(reference, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.align(Alignment.CenterVertically))
+                            if (!blocked && !isRecovering) {
+                                val due = when {
+                                    balance == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
+                                    balance.signum() < 0 && collecting -> lang.tr("له رصيد ${money(balance.abs())}", "Customer credit ${money(balance.abs())}")
+                                    balance.signum() < 0 -> lang.tr("لنا رصيد ${money(balance.abs())}", "Our credit ${money(balance.abs())}")
+                                    collecting -> lang.tr("عليه الآن ${money(balance)}", "They owe ${money(balance)}")
+                                    else -> lang.tr("علينا الآن ${money(balance)}", "We owe ${money(balance)}")
+                                }
+                                DocumentPreviewText(due, MaterialTheme.typography.bodyMedium)
+                            }
                         }
                         when {
                             blocked -> PaymentNotice(
@@ -191,28 +245,17 @@ private fun PaymentDialog(
                             PaymentNotice(paymentProblem(problem, lang), "${tag}_pay_inline_error", true)
                         }
                         if (!blocked) {
-                            if (!isRecovering) {
-                                val due = when {
-                                    balance == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
-                                    balance.signum() < 0 && collecting -> lang.tr("له رصيد ${money(balance.abs())}", "Customer credit ${money(balance.abs())}")
-                                    balance.signum() < 0 -> lang.tr("لنا رصيد ${money(balance.abs())}", "Our credit ${money(balance.abs())}")
-                                    collecting -> lang.tr("عليه الآن ${money(balance)}", "They owe ${money(balance)}")
-                                    else -> lang.tr("علينا الآن ${money(balance)}", "We owe ${money(balance)}")
-                                }
-                                Text(due, style = MaterialTheme.typography.bodyMedium)
-                            }
                             val badAmount = entry.amount.isNotBlank() && review.total == null
                             val amountLabel = if (collecting) lang.tr("المقبوض نقدًا", "Cash received") else lang.tr("المدفوع نقدًا", "Cash paid")
                             PaymentField(
                                 if (isRecovering && review.total != null) money(review.total) else entry.amount,
                                 if (isRecovering) amountLabel else "$amountLabel $currency",
-                                if (collecting) "payment_amount_input" else "supplier_pay_amount_input", editable, badAmount
+                                if (collecting) "payment_amount_input" else "supplier_pay_amount_input", editable,
+                                if (badAmount) lang.tr("أدخل مبلغًا موجبًا بدقة العملة وبخانتين عشريتين كحد أقصى.",
+                                    "Enter a positive amount in this currency, with at most two decimal places.") else null,
+                                "payment_amount_precision_error"
                             ) { update(entry.copy(amount = it, amountEdited = true)) }
-                            if (badAmount) PaymentNotice(
-                                lang.tr("أدخل مبلغًا موجبًا بدقة العملة وبخانتين عشريتين كحد أقصى.", "Enter a positive amount in this currency, with at most two decimal places."),
-                                "payment_amount_precision_error", true
-                            )
-                            if (balance != null && review.total != null && !isRecovering) {
+                            if (showProjection && balance != null && review.total != null) {
                                 val after = balance - review.total
                                 val value = money(after.abs())
                                 val summary = when {
@@ -222,8 +265,10 @@ private fun PaymentDialog(
                                     collecting -> lang.tr("يبقى عليه بالحساب $value", "They’ll still owe $value")
                                     else -> lang.tr("يبقى علينا بالحساب $value", "We’ll still owe $value")
                                 }
-                                Text(summary, Modifier.testTag(if (collecting) "payment_projected_balance_banner" else "supplier_payment_projected_balance_banner"),
-                                    style = MaterialTheme.typography.bodyMedium)
+                                DocumentPreviewText(summary, MaterialTheme.typography.bodyMedium.copy(color = TraderTheme.palette.onBalance),
+                                    Modifier.fillMaxWidth().background(TraderTheme.palette.balance, MaterialTheme.shapes.small)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp).testTag(if (collecting) "payment_projected_balance_banner" else "supplier_payment_projected_balance_banner"),
+                                )
                             }
                             if (entry.links.isEmpty()) {
                                 Text(
@@ -236,12 +281,16 @@ private fun PaymentDialog(
                                 val message = when {
                                     review.unavailable -> lang.tr("تغيّرت الفواتير أو اختلفت العملة. راجع الاختيار.", "A bill changed or uses another currency. Check your selection.")
                                     review.invalid.isNotEmpty() -> lang.tr("راجع المبلغ المخصّص لكل فاتورة.", "Check the amount applied to each bill.")
-                                    remainder == null -> lang.tr("المخصّص ${money(review.allocated)}", "Applied ${money(review.allocated)}")
-                                    remainder.signum() < 0 -> lang.tr("المخصّص يتجاوز الدفعة بـ ${money(remainder.abs())}", "Applied amount exceeds payment by ${money(remainder.abs())}")
+                                    remainder == null -> lang.tr("المحدّد ${money(review.allocated)}", "Selected ${money(review.allocated)}")
+                                    remainder.signum() < 0 -> {
+                                        val excess = StitchBidiUtils.displayTokens(money(remainder.abs()))
+                                        lang.tr("خفّض المبلغ المخصّص بمقدار $excess.", "Reduce allocations by $excess.")
+                                    }
+                                    !showProjection && !isRecovering -> null
                                     else -> lang.tr("للفواتير ${money(review.allocated)} · على الحساب ${money(remainder)}",
                                         "Applied ${money(review.allocated)} · On account ${money(remainder)}")
                                 }
-                                PaymentNotice(message, "${tag}_allocation_summary_card", invalid)
+                                if (message != null) PaymentNotice(message, "${tag}_allocation_summary_card", invalid)
                             }
                             if (!isRecovering) {
                                 PaymentPresets(
@@ -250,24 +299,35 @@ private fun PaymentDialog(
                                 )
                                 SettlementBills(
                                     party, lang, entry, review, currency, settlementTargets, isLoadingTargets, targetsHasMore,
-                                    targetsError, minorUnits, editable && supportsLinks, onRetryTargets, onLoadMoreTargets, ::update
+                                    targetsError, minorUnits, editable && supportsLinks, showProjection, onRetryTargets, onLoadMoreTargets, ::update
                                 )
                             } else {
                                 for (line in review.requested) {
                                     val key = "${line.targetType}:${line.targetId}"
                                     val number = byId[key]?.targetNumber ?: line.targetId
-                                    Text("#$number · ${money(line.amountExact)}", style = MaterialTheme.typography.bodySmall)
+                                    DocumentPreviewText("#$number · ${money(line.amountExact)}", MaterialTheme.typography.bodySmall)
                                 }
                             }
-                            OutlinedTextField(
+                            TraderField(
                                 value = entry.note, onValueChange = { update(entry.copy(note = it)) }, enabled = editable,
                                 label = { Text(lang.tr("ملاحظة (اختياري)", "Note (optional)")) },
-                                modifier = Modifier.fillMaxWidth().testTag(if (collecting) "payment_note_input" else "supplier_pay_note_input")
+                                modifier = Modifier.fillMaxWidth()
+                                    .testTag(if (collecting) "payment_note_input" else "supplier_pay_note_input")
+                                    .onPreviewKeyEvent { event ->
+                                        // Keep Enter for newlines, but use Tab to reach the actions.
+                                        if (event.key != Key.Tab || event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) {
+                                            return@onPreviewKeyEvent false
+                                        }
+                                        if (event.type == KeyEventType.KeyDown) {
+                                            focus.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+                                        }
+                                        true
+                                    }
                             )
                         }
-                        if (largeText) PaymentActions(submitLabel, lang, tag, valid, busy, ::submit, onDismiss)
+                        if (largeText) PaymentActions(submitLabel, lang, tag, valid, busy, ::submit, ::cancelPayment)
                     }
-                    if (!largeText) PaymentActions(submitLabel, lang, tag, valid, busy, ::submit, onDismiss)
+                    if (!largeText) PaymentActions(submitLabel, lang, tag, valid, busy, ::submit, ::cancelPayment)
                 }
             }
         }
@@ -293,18 +353,19 @@ private fun PaymentActions(
         TextButton(onClick = dismiss, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
             Text(lang.tr("إلغاء", "Cancel"))
         }
-        Button(onClick = submit, enabled = valid,
+        StitchPrimaryButton(onClick = submit, enabled = valid,
             modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_${tag}_payment_button")) {
-            Text(label)
+            DocumentPreviewText(label, LocalTextStyle.current)
         }
     }
 }
 
 @Composable
 private fun PaymentNotice(text: String, tag: String, error: Boolean = false) {
-    Text(
-        text, style = MaterialTheme.typography.bodyMedium,
-        color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+    DocumentPreviewText(
+        text, style = MaterialTheme.typography.bodyMedium.copy(
+            color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+        ),
         modifier = Modifier.fillMaxWidth().testTag(tag).semantics { liveRegion = LiveRegionMode.Polite }
     )
 }
@@ -315,14 +376,19 @@ private fun PaymentField(
     label: String,
     tag: String,
     editable: Boolean,
-    invalid: Boolean,
+    correction: String?,
+    errorTag: String,
     edit: (String) -> Unit
 ) {
-    SelectAllNumericOutlinedTextField(
+    SelectAllNumericField(
         value = value,
         onValueChange = { edit(WesternFormatters.decimalEdit(it)) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        enabled = editable, isError = invalid, label = { Text(label) },
+        enabled = editable, isError = correction != null, label = { Text(label) },
+        errorDescription = correction,
+        supportingText = correction?.let { message ->
+            { Text(message, Modifier.testTag(errorTag).semantics(mergeDescendants = true) {}) }
+        },
         textStyle = MaterialTheme.typography.titleMedium.copy(textDirection = TextDirection.Ltr),
         modifier = Modifier.fillMaxWidth().testTag(tag)
     )
@@ -348,7 +414,7 @@ private fun PaymentPresets(
     if (full == null && balance != null && balance > BigDecimal.ZERO) {
         val due = StitchBidiUtils.formatHumanMoney2dp(balance, currency, lang)
         TextButton(enabled = false, onClick = {}, modifier = Modifier.testTag("${shortcut}_preset_full")) {
-            Text(lang.tr("كامل الرصيد $due", "Full balance $due"))
+            DocumentPreviewText(lang.tr("كامل الرصيد $due", "Full balance $due"), LocalTextStyle.current)
         }
         Text(lang.tr("أدخل مبلغًا دون تقريب رصيد الحساب.", "Enter a payment without rounding the account balance."),
             Modifier.testTag("${tag}_full_debt_unrepresentable_note"), style = MaterialTheme.typography.bodySmall)
@@ -389,6 +455,7 @@ private fun SettlementBills(
     error: String?,
     minorUnits: Int,
     editable: Boolean,
+    showProjection: Boolean,
     retry: (() -> Unit)?,
     more: (() -> Unit)?,
     onEntry: (PaymentEntry) -> Unit
@@ -419,7 +486,7 @@ private fun SettlementBills(
         val selected = link in entry.links
         val region = Modifier.fillMaxWidth().testTag("target_card_$link")
         val due = target.remainingAmountExact
-        val remaining = StitchBidiUtils.formatHumanMoney2dp(due, target.currency, lang)
+        val remaining = StitchBidiUtils.displayTokens(StitchBidiUtils.formatHumanMoney2dp(due, target.currency, lang))
         Column(region) {
             HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -447,28 +514,27 @@ private fun SettlementBills(
             if (selected) {
                 val text = entry.links.getValue(link)
                 val unit = WesternFormatters.formatReceiptCurrencyTag(target.currency, lang)
+                val paid = cashValue(text, minorUnits)
+                val precisionHint = due.cashText(minorUnits) == null && (paid == null || paid > due)
+                val correction = when {
+                    precisionHint -> lang.tr("أدخل مبلغًا ضمن المستحق بخانتين كحد أقصى.",
+                        "Stay within the balance. Use up to two decimals.")
+                    paid == null -> lang.tr("أدخل مبلغًا موجبًا بدقة العملة.", "Enter a positive amount in this currency.")
+                    paid > due -> lang.tr("أدخل مبلغًا لا يتجاوز $remaining.", "Enter up to $remaining.")
+                    else -> null
+                }
                 PaymentField(
-                    text, lang.tr("المخصص $unit", "Alloc $unit"), "target_allocation_input_$suffix",
-                    editable, link in review.invalid
+                    text, lang.tr("المبلغ المخصّص\u00A0$unit", "Amount to apply\u00A0$unit"), "target_allocation_input_$suffix",
+                    editable, correction, if (precisionHint) "target_2dp_hint_$suffix" else "target_error_$suffix"
                 ) { next ->
                     val links = entry.links + (link to next)
                     onEntry(if (review.unavailable) entry.copy(links = links) else entry.linked(links, minorUnits))
                 }
-                val paid = cashValue(text, minorUnits)
-                when {
-                    paid == null && due.cashText(minorUnits) == null ->
-                        PaymentNotice(lang.tr("أدخل مبلغًا بخانتين دون تجاوز المستحق.", "Enter up to two decimals without exceeding the amount due."),
-                            "target_2dp_hint_$suffix")
-                    paid == null || paid > due -> PaymentNotice(
-                        lang.tr("أدخل مبلغًا أكبر من صفر لا يتجاوز $remaining.", "Enter more than zero and no more than $remaining."),
-                        "target_error_$suffix", true
-                    )
-                    !review.unavailable -> {
-                        val after = StitchBidiUtils.formatHumanMoney2dp(due - paid, target.currency, lang)
-                        Text(lang.tr("المتبقي على المستند بعد الدفعة $after", "Document after payment $after"),
-                            Modifier.padding(vertical = 6.dp).testTag("target_remainder_$suffix"),
-                            style = MaterialTheme.typography.bodyMedium)
-                    }
+                if (showProjection && paid != null) {
+                    val after = StitchBidiUtils.displayTokens(StitchBidiUtils.formatHumanMoney2dp(due - paid, target.currency, lang))
+                    Text(lang.tr("المتبقي على المستند بعد الدفعة $after", "Document after payment $after"),
+                        Modifier.padding(vertical = 6.dp).testTag("target_remainder_$suffix"),
+                        style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
@@ -509,12 +575,13 @@ fun CustomerPaymentCollectionDialog(
     initialDraft: StrictJsonObject? = null,
     isRecovering: Boolean = false,
     isSubmitting: Boolean = false,
-    inlineError: PaymentFormError? = null
+    inlineError: PaymentFormError? = null,
+    demo: Boolean = false
 ) {
     val supportsLinks = onConfirmPaymentExactWithResult != null || onConfirmPaymentExact != null
     PaymentDialog(
         TradeParty.Customer, customer.id, customer.name(lang),
-        partyReference(customer.id, customer.code, customer.phone), customer.balanceExact, lang, onDismiss,
+        partyReference(customer.id, customer.code, customer.phone, demo), customer.balanceExact, lang, onDismiss,
         settlementTargets, isLoadingTargets, targetsError, targetsHasMore, onLoadMoreTargets, onRetryTargets,
         currency, minorUnits, operationId, initialDraft, isRecovering, isSubmitting, inlineError,
         canSubmit = supportsLinks || onConfirmPayment != null, supportsLinks = supportsLinks
@@ -554,11 +621,12 @@ fun PaySupplierDialog(
     initialDraft: StrictJsonObject? = null,
     isRecovering: Boolean = false,
     isSubmitting: Boolean = false,
-    inlineError: PaymentFormError? = null
+    inlineError: PaymentFormError? = null,
+    demo: Boolean = false
 ) {
     PaymentDialog(
         TradeParty.Supplier, supplier.id, supplier.name(lang),
-        partyReference(supplier.id, supplier.code, supplier.phone), supplier.netBalanceExact, lang, onDismiss,
+        partyReference(supplier.id, supplier.code, supplier.phone, demo), supplier.netBalanceExact, lang, onDismiss,
         settlementTargets, isLoadingTargets, targetsError, targetsHasMore, onLoadMoreTargets, onRetryTargets,
         currency, minorUnits, operationId, initialDraft, isRecovering, isSubmitting, inlineError,
         canSubmit = true, supportsLinks = onPaySupplierExactWithResult != null

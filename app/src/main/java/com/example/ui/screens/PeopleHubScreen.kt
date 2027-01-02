@@ -75,7 +75,7 @@ fun PeopleHubScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp)
                     .testTag("people_hub_segmented_control"),
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                color = MaterialTheme.colorScheme.surfaceVariant,
             ) {
                 Row(
                     modifier = Modifier
@@ -92,7 +92,7 @@ fun PeopleHubScreen(
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(
-                                if (isCustomersSelected) MaterialTheme.colorScheme.primary
+                                if (isCustomersSelected) MaterialTheme.colorScheme.primaryContainer
                                 else androidx.compose.ui.graphics.Color.Transparent
                             )
                             .selectable(
@@ -114,7 +114,7 @@ fun PeopleHubScreen(
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontWeight = if (isCustomersSelected) FontWeight.Bold else FontWeight.Medium
                             ),
-                            color = if (isCustomersSelected) MaterialTheme.colorScheme.onPrimary
+                            color = if (isCustomersSelected) MaterialTheme.colorScheme.onPrimaryContainer
                             else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -127,7 +127,7 @@ fun PeopleHubScreen(
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(
-                                if (isSuppliersSelected) MaterialTheme.colorScheme.primary
+                                if (isSuppliersSelected) MaterialTheme.colorScheme.primaryContainer
                                 else androidx.compose.ui.graphics.Color.Transparent
                             )
                             .selectable(
@@ -149,7 +149,7 @@ fun PeopleHubScreen(
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontWeight = if (isSuppliersSelected) FontWeight.Bold else FontWeight.Medium
                             ),
-                            color = if (isSuppliersSelected) MaterialTheme.colorScheme.onPrimary
+                            color = if (isSuppliersSelected) MaterialTheme.colorScheme.onPrimaryContainer
                             else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }

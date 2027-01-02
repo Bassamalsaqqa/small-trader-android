@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.StitchTonalButton
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -17,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
@@ -29,11 +29,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,11 +41,9 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.model.StockMovement
 import com.example.model.Supplier
@@ -58,7 +54,6 @@ import com.example.model.WesternFormatters
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
-import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
@@ -166,7 +161,7 @@ fun SuppliersScreen(
 @Composable
 fun SupplierDetailScreen(
     state: TraderUiState,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onPaySupplier: ((Supplier, Double) -> Boolean)? = null,
     onOpenReceivePurchaseDialog: () -> Unit,
     onDismissFeedback: (() -> Unit)? = null,
@@ -234,72 +229,21 @@ fun SupplierDetailScreen(
             .background(MaterialTheme.colorScheme.background)
             .testTag("supplier_detail_screen")
     ) {
-        // Sticky Header with Back Button
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = lang.tr("رجوع", "Back"),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = supplier.name(lang),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            Text(
-                                text = supplier.phone ?: "",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = MonoFontFamily,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (supplier.company(lang).isNotBlank() && supplier.company(lang) != supplier.name(lang)) {
-                            Text("•", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outlineVariant)
-                            Text(
-                                text = supplier.company(lang),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
+        PartyReferenceBar(
+            partyReference(supplier.id, supplier.code, demo = state.currentSession.isDemoSession),
+            supplier.phone, lang, onBack
+        )
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .testTag("supplier_ledger"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            item {
+                PartyIdentity(supplier.name(lang), supplier.company(lang))
+            }
             if (feedbackMessage != null) {
                 item {
                     val isError = feedback?.isError == true
@@ -416,10 +360,7 @@ fun SupplierDetailScreen(
 
             // 2. Primary Fast Actions (>= 48dp Touch Targets)
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                PartyActions {
                     if (canPay) Button(
                         onClick = { isPayDialogOpen = true },
                         shape = RoundedCornerShape(10.dp),
@@ -440,7 +381,7 @@ fun SupplierDetailScreen(
                         )
                     }
 
-                    OutlinedButton(
+                    StitchTonalButton(
                         onClick = onOpenReceivePurchaseDialog,
                         enabled = state.currentSession.canRecordPurchase() || state.restrictedPurchasePending,
                         shape = RoundedCornerShape(10.dp),
@@ -462,12 +403,9 @@ fun SupplierDetailScreen(
 
             // 3. Secondary Utility Actions (Edit & Return Preview)
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                PartyActions {
                     if (canEdit && (onSaveSupplier != null || onSaveSupplierWithResult != null)) {
-                        OutlinedButton(
+                        StitchTonalButton(
                             onClick = { isEditSupplierOpen = true },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
@@ -483,7 +421,7 @@ fun SupplierDetailScreen(
                             )
                         }
                     }
-                    OutlinedButton(
+                    StitchTonalButton(
                         onClick = { isPurchaseReturnPreviewOpen = true },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
@@ -500,25 +438,11 @@ fun SupplierDetailScreen(
             }
 
             // 4. Financial Purchase Bills Section
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = lang.tr("فواتير الشراء المسجلة", "Purchase Bills"),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (state.hasCompletePurchaseHistory) StitchBadge(
-                        text = "${WesternFormatters.formatInt(bills.size)} ${lang.tr("فاتورة", "bills")}",
-                        tone = StitchBadgeTone.NEUTRAL,
-                        shape = RoundedCornerShape(6.dp)
-                    )
-                }
+            item(key = "purchase_bill_heading") {
+                PartyLedgerHeading(
+                    lang.tr("فواتير الشراء المسجلة", "Purchase Bills"),
+                    if (state.hasCompletePurchaseHistory) purchaseBillCount(lang, bills.size) else null
+                )
             }
 
             if (state.canViewPurchaseHistory && !state.hasCompletePurchaseHistory) {
@@ -554,50 +478,43 @@ fun SupplierDetailScreen(
                 }
             }
 
-            // 5. Cash Disbursements History Section
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            if (!canReadAmounts || state.isScopeInvalidated) return@LazyColumn
+            // The live repository starts empty and retains only confirmations in this workspace.
+            val demo = state.currentSession.isDemoSession
+            item(key = "supplier_payment_heading") {
+                PartyLedgerHeading(
+                    if (demo) lang.tr("دفعات المورّد", "Supplier payments")
+                    else lang.tr("الدفعات المؤكّدة هنا", "Payments confirmed here"),
+                    if (!demo) null else when (payments.size) {
+                        1 -> lang.tr("سند واحد", "1 receipt")
+                        2 -> lang.tr("سندان", "2 receipts")
+                        else -> {
+                            val count = WesternFormatters.formatInt(payments.size)
+                            lang.tr(if (payments.size % 100 in 3..10) "$count سندات" else "$count سند", "$count receipts")
+                        }
+                    }
+                )
+                if (!demo || payments.isEmpty()) {
                     Text(
-                        text = lang.tr("سندات الصرف والدفعات النقدية", "Disbursement Payments"),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    StitchBadge(
-                        text = "${WesternFormatters.formatInt(payments.size)} ${lang.tr("سند", "receipts")}",
-                        tone = StitchBadgeTone.NEUTRAL,
-                        shape = RoundedCornerShape(6.dp)
+                        text = when {
+                            demo -> lang.tr("لا توجد دفعات مسجّلة لهذا المورّد.", "No payments recorded for this supplier.")
+                            payments.isEmpty() -> lang.tr(
+                                "لم تُؤكّد أي دفعة هنا منذ فتح مساحة العمل.",
+                                "No payments confirmed here since this workspace opened."
+                            )
+                            else -> lang.tr(
+                                "تظهر فقط الدفعات المؤكّدة هنا منذ فتح مساحة العمل.",
+                                "Only payments confirmed here since this workspace opened are shown."
+                            )
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp).testTag("supplier_payment_scope")
                     )
                 }
             }
-
-            if (payments.isEmpty()) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = lang.tr(
-                                "لا توجد سندات صرف نقدية مسجلة لهذا المورد بعد.",
-                                "No cash disbursements recorded for this supplier yet."
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    }
-                }
-            } else {
-                items(payments, key = { it.id }) { pay ->
-                    SupplierPaymentRow(payment = pay, lang = lang)
-                }
+            items(payments, key = { it.id }) { pay ->
+                SupplierPaymentRow(payment = pay, lang = lang)
             }
         }
     }
@@ -647,6 +564,7 @@ fun SupplierDetailScreen(
     if (isPayDialogOpen && canPay) {
         paymentDraft.SaveableStateProvider("payment_${state.currentSession.id}_${supplier.id}") {
             PaySupplierDialog(
+                demo = state.currentSession.isDemoSession,
                 supplier = supplier,
                 lang = lang,
                 onDismiss = { isPayDialogOpen = false },
