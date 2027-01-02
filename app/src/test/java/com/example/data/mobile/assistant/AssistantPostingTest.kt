@@ -56,6 +56,9 @@ class AssistantPostingTest {
     }
 
     @Test fun creditSaleRecoversOnlyByOriginalEvent() = recover(false)
+    @Test fun exceededOrUnknownLimitStillAllowsDeliberatePostingAndRecovery() {
+        for (index in 2..5) recover(false, example = index)
+    }
     @Test fun physicalAcknowledgementIsSeparateFromPostAndRecovery() = recover(true)
 
     @Test fun cancellationAfterVerifiedAbsenceRestoresPurchaseDraft() = recover(true, cancel = true)
@@ -92,14 +95,14 @@ class AssistantPostingTest {
     }
 
     private fun recover(receiving: Boolean, cancel: Boolean = false, changedWarehouse: Boolean = false,
-        removed: Boolean = false, voided: Boolean = false, lateSave: Boolean = false, parent: Parent? = null) {
+        removed: Boolean = false, voided: Boolean = false, lateSave: Boolean = false, parent: Parent? = null, example: Int = 0) {
         val folder = if (receiving) "receiving" else "posting"
         val creation = if (receiving) RecordAction.PurchaseDraft else RecordAction.Sale
         val draft = if (parent == null) creation else if (receiving) RecordAction.EditPurchase else RecordAction.EditSale
         val create = if (parent == null) { if (receiving) "purchases" else "records" }
             else if (receiving) "amendments" else "drafts"
         val samples = examples(folder)
-        fun sample(name: String) = samples.rows(name).first().obj("response")
+        fun sample(name: String) = samples.rows(name)[if (name == "prepare" || name == "confirm") example else 0].obj("response")
         val review = sample("prepare")
         val terms = review.obj("terms")
         val source = terms.obj("source")
@@ -158,7 +161,7 @@ class AssistantPostingTest {
                             "source" to source, "terms" to snapshot))
                     }
                     "$folder/prepare" -> {
-                        assertEquals(samples.rows("prepare").first().obj("request").obj("form"), input.obj("form"))
+                        assertEquals(samples.rows("prepare")[example].obj("request").obj("form"), input.obj("form"))
                         assertEquals(initial, store.read())
                         review
                     }

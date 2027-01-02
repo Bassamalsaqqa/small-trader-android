@@ -697,6 +697,7 @@ class AssistantComposeTest {
         for (label in listOf("Credit limit exceeded", "No payment due date was set", "Approve · Post credit sale")) {
             compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
         }
+        compose.onNodeWithText("Approve · Post credit sale").assertIsEnabled()
         compose.onNodeWithText("Edit").assertDoesNotExist()
         compose.onNodeWithText("Save draft only").assertDoesNotExist()
     }
@@ -704,7 +705,7 @@ class AssistantComposeTest {
     @Test fun arabicReceiptConfirmsFullDeliveryWithNoPayment() {
         showExtension("receiving", AppLanguage.AR)
         compose.onNodeWithText("أكّدت استلام كل الكميات", substring = true).performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("اعتماد · ترحيل استلام كامل دون دفع").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("اعتماد · ترحيل استلام كامل دون دفع").performScrollTo().assertIsDisplayed().assertIsEnabled()
         compose.onNodeWithText("تعديل").assertDoesNotExist()
     }
 
