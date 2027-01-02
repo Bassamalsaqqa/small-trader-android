@@ -1,0 +1,39 @@
+--- a/driver/assistant.php
++++ b/driver/assistant.php
+@@ -22 +22 @@
+-    $location = $error->getFile() === __DIR__.'/verify-posting.php' ? ' at posting check '.$error->getLine() : '';
++    $location = in_array($error->getFile(),[__DIR__.'/verify-posting.php',__DIR__.'/reselect.php'],true) ? ' at posting check '.$error->getLine() : '';
+@@ -145 +145 @@
+-if (!in_array($argv[1], ['verify', 'updates', 'edits', 'extensions', 'posting', 'staff', 'returns', 'homonyms', 'clarifications'], true)) {
++if (!in_array($argv[1], ['verify', 'updates', 'edits', 'extensions', 'posting', 'staff', 'returns', 'homonyms', 'clarifications', 'reselect'], true)) {
+@@ -215,0 +216,4 @@
++if ($argv[1] === 'reselect') {
++    require __DIR__.'/reselect.php';
++    exit;
++}
+--- a/driver/backend.php
++++ b/driver/backend.php
+@@ -21 +21 @@
+-$android = dirname(__DIR__, 2);
++$android = realpath(dirname(__DIR__, 2).'/android');
+@@ -246 +246 @@
+-    $android = dirname(__DIR__, 2);
++    $android = realpath(dirname(__DIR__, 2).'/android');
+@@ -261 +261 @@
+-        $android.'/gradlew', '--offline', '--no-build-cache', '--no-daemon', '--no-configuration-cache', '--no-watch-fs', '--max-workers=1',
++        $android.'/gradlew', '-I', dirname(__DIR__).'/add.gradle', '--offline', '--no-build-cache', '--no-daemon', '--no-configuration-cache', '--no-watch-fs', '--max-workers=1',
+@@ -500,0 +501 @@
++    require __DIR__.'/supplement.php';
+--- a/driver/router.php
++++ b/driver/router.php
+@@ -178,0 +179,5 @@
++if (isset($recordBefore) && is_file(getenv('PAIRED_PRIVATE_DIR').'/assistant-proof.json') &&
++    preg_match('~/(records/revise|drafts/(prepare|revise))$~D',$path)) {
++    $guardTables=[...$recordTables,'assistant_operations','assistant_operation_requests'];
++    $guardBefore=$fingerprint($guardTables);
++}
+@@ -179,0 +185,4 @@
++if (isset($guardBefore) && http_response_code()===422) {
++    file_put_contents(getenv('PAIRED_PRIVATE_DIR').'/refusals',
++        (hash_equals($guardBefore,$fingerprint($guardTables))?'unchanged':'changed').PHP_EOL,FILE_APPEND|LOCK_EX);
++}
